@@ -1,8 +1,11 @@
 # ♟️ MasterChes
 
 <p align="center">
-  <img src="./assets/banner.png" alt="MasterChes Banner" width="100%" />
-</p> 
+  <img src="https://github.com/user-attachments/assets/728285f7-f71c-4720-9bf7-3fdca0d4a988" alt="MasterChes Banner" width="100%" />
+</p>
+
+<h1 align="center">♟️ MasterChes</h1>
+
 
 **MasterChes** is an interactive chess study and tactical analysis userscript built for learners ranging from beginners taking their first steps to advanced players sharpening their positional intuition. Featuring a handcrafted **Oak Wood & Brushed Brass** interface, bilingual **English / Vietnamese** support, and an integrated **Bot-Mode Tactical Coach**, MasterChes turns practice games against computer bots into guided chess lessons.
 
