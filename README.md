@@ -25,7 +25,7 @@
 
 1. Install a userscript manager in your browser such as **Tampermonkey** or **Violentmonkey**.
 2. Create a new script and paste the contents of `MasterChes.user.js`, or open the raw `.user.js` file directly to trigger automatic installation.
-3. Navigate to `https://www.chess.com/play/computer` to start a training session with the Coach, or press `X` anytime to toggle the control panel.
+3. Navigate to `https://www.chess.com/play/` to start a training session with the Coach, or press `X` anytime to toggle the control panel.
 
 ---
 
