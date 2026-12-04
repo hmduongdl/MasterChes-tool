@@ -1,5 +1,3 @@
-# ♟️ MasterChes
-
 <p align="center">
   <img src="https://github.com/user-attachments/assets/728285f7-f71c-4720-9bf7-3fdca0d4a988" alt="MasterChes Banner" width="100%" />
 </p>
