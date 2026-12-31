@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.2
+// @version      2.3
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -10,7 +10,7 @@
 // @match        https://chess.com/play/computer*
 // @match        https://www.chess.com/puzzles*
 // @match        https://chess.com/puzzles*
-// @match        https://lichess.org/game/*
+// @match        https://lichess.org/*
 // @updateURL    https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @downloadURL  https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @run-at       document-end
@@ -34,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.2";
+    : "2.3";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -4400,7 +4400,7 @@
     lastTurnTag = `${turn.turnWhite ? "Trắng" : "Đen"} đi [${turn.source}]`;
     const analyzeMySideOnly = turn.isMyTurn || force;
     const analyzeBothSides = !!cfg.alwaysAnalyze && !turn.isMyTurn && !force;
-    const useOpeningBook = cfg.useBook && cfg.searchMode !== "depth";
+    const useOpeningBook = cfg.useBook;
     const sideToMoveWhite = analyzeMySideOnly ? playerWhite : turn.turnWhite;
     const bridgeFen = getBridgeFenParts(board);
     const bridgeMatch = bridgeFen && bridgeFen.place === b.place && bridgeFen.turn === sideToMoveWhite;
