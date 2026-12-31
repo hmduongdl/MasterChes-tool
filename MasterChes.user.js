@@ -1,10 +1,16 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      1.11
-// @description  Chess study and tactical analysis with Stockfish NNUE, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
+// @version      2.1
+// @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
-// @match        *://*.chess.com/*
+// @match        https://www.chess.com/play/computer
+// @match        https://www.chess.com/*
+// @match        https://www.chess.com/play/computer?*
+// @match        https://chess.com/play/computer*
+// @match        https://www.chess.com/puzzles*
+// @match        https://chess.com/puzzles*
+// @match        https://lichess.org/*
 // @updateURL    https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @downloadURL  https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @run-at       document-end
@@ -14,6 +20,7 @@
 // @connect      unpkg.com
 // @connect      github.com
 // @connect      raw.githubusercontent.com
+// @connect      huggingface.co
 // @connect      *
 // ==/UserScript==
 
@@ -22,7 +29,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "1.11";
+    : "2.1";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -45,14 +52,39 @@
       wasm: "https://cdn.jsdelivr.net/npm/stockfish.js@10.0.2/stockfish.wasm",
       nnue: false,
       fallback: null
+    },
+    maia5: {
+      label: "MAIA giống người lite - Maia-3 5M",
+      kind: "maia",
+      model: "maia3-5m.fp32.onnx",
+      modelUrl: "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-5m.fp32.onnx",
+      size: 21000000,
+      fallback: "sf19"
+    },
+    maia23: {
+      label: "MAIA giống người - Maia-3 23M",
+      kind: "maia",
+      model: "maia3-23m.fp32.onnx",
+      modelUrl: "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-23m.fp32.onnx",
+      size: 91000000,
+      fallback: "sf19"
+    },
+    hybrid: {
+      label: "Kết hợp Engine - Stockfish + Maia",
+      kind: "hybrid",
+      fallback: "sf19"
     }
   };
-  const ENGINE_ORDER = ["sf19", "sf18", "sf10"];
+  const ENGINE_ORDER = ["sf19", "sf18", "sf10", "maia5", "maia23", "hybrid"];
   const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
   const THREAT_MIN = 135;
 
   function isBotPage() {
     const path = (location.pathname || "").toLowerCase().replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/)/, "");
+    if (/lichess\.org$/i.test(location.hostname)) {
+      return path.includes("/practice") || path.includes("/training") || path.includes("/analysis") ||
+        path.includes("/ai") || path.startsWith("/game/");
+    }
     return path === "/play/computer" || path.startsWith("/play/computer/");
   }
 
@@ -263,7 +295,338 @@
     return (cfg.lang === "en" ? mv.nameEn : mv.nameVi) || mv.openingName || "";
   }
 
-  const KEY = "hmd_chess_cfg_v9_9";
+  const OPENING_BOOK_FILES = ["a.tsv", "b.tsv", "c.tsv", "d.tsv", "e.tsv"];
+  const OPENING_BOOK_CACHE_PREFIX = "masterches_opening_book_v1_";
+  let openingBookTree = null;
+  let openingBookState = "loading";
+  let openingBookHistoryValid = false;
+
+  function createOpeningPosition() {
+    return {
+      board: [
+        ["r", "n", "b", "q", "k", "b", "n", "r"],
+        ["p", "p", "p", "p", "p", "p", "p", "p"],
+        ["", "", "", "", "", "", "", ""],
+        ["", "", "", "", "", "", "", ""],
+        ["", "", "", "", "", "", "", ""],
+        ["", "", "", "", "", "", "", ""],
+        ["P", "P", "P", "P", "P", "P", "P", "P"],
+        ["R", "N", "B", "Q", "K", "B", "N", "R"]
+      ],
+      white: true,
+      castle: "KQkq",
+      ep: "-"
+    };
+  }
+
+  function openingSquareAttacked(board, row, col, byWhite) {
+    const knightSteps = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
+    const kingSteps = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+    const raySteps = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
+    const isSide = (piece) => !!piece && (piece === piece.toUpperCase()) === byWhite;
+    const hasPiece = (r, c, types) => r >= 0 && r < 8 && c >= 0 && c < 8 &&
+      isSide(board[r][c]) && types.includes(board[r][c].toLowerCase());
+
+    const pawnRow = row + (byWhite ? 1 : -1);
+    if (hasPiece(pawnRow, col - 1, "p") || hasPiece(pawnRow, col + 1, "p")) return true;
+    if (knightSteps.some(([dr, dc]) => hasPiece(row + dr, col + dc, "n"))) return true;
+    if (kingSteps.some(([dr, dc]) => hasPiece(row + dr, col + dc, "k"))) return true;
+    for (let i = 0; i < raySteps.length; i++) {
+      const [dr, dc] = raySteps[i];
+      let r = row + dr, c = col + dc, distance = 1;
+      while (r >= 0 && r < 8 && c >= 0 && c < 8) {
+        const piece = board[r][c];
+        if (piece) {
+          if (isSide(piece)) {
+            const type = piece.toLowerCase();
+            if (type === "q" || (i < 4 && type === "r") || (i >= 4 && type === "b") ||
+                (distance === 1 && type === "k")) return true;
+          }
+          break;
+        }
+        r += dr; c += dc; distance++;
+      }
+    }
+    return false;
+  }
+
+  function applyOpeningSan(position, rawSan) {
+    const san = String(rawSan || "").replace(/0/g, "O").replace(/[!?]+/g, "").replace(/[+#]+$/, "").replace(/\$\d+$/, "");
+    if (san === "O-O" || san === "O-O-O") {
+      const row = position.white ? 7 : 0;
+      const kingFrom = row * 8 + 4;
+      const kingTo = row * 8 + (san === "O-O" ? 6 : 2);
+      const rookFrom = row * 8 + (san === "O-O" ? 7 : 0);
+      const rookTo = row * 8 + (san === "O-O" ? 5 : 3);
+      const right = position.white ? (san === "O-O" ? "K" : "Q") : (san === "O-O" ? "k" : "q");
+      const board = position.board.map((rank) => rank.slice());
+      const pathCols = san === "O-O" ? [5, 6] : [3, 2];
+      const clearCols = san === "O-O" ? pathCols : [1, 2, 3];
+      if (!position.castle.includes(right) || board[row][4] !== (position.white ? "K" : "k") ||
+          board[row][san === "O-O" ? 7 : 0] !== (position.white ? "R" : "r") ||
+          clearCols.some((col) => board[row][col]) ||
+          openingSquareAttacked(board, row, 4, !position.white) ||
+          pathCols.some((col) => openingSquareAttacked(board, row, col, !position.white))) return null;
+      board[row][4] = "";
+      board[row][kingTo % 8] = position.white ? "K" : "k";
+      board[row][rookFrom % 8] = "";
+      board[row][rookTo % 8] = position.white ? "R" : "r";
+      let castle = position.castle;
+      castle = castle.replace(position.white ? /[KQ]/g : /[kq]/g, "");
+      return {
+        uci: `${String.fromCharCode(97 + kingFrom % 8)}${8 - row}${String.fromCharCode(97 + kingTo % 8)}${8 - row}`,
+        position: { board, white: !position.white, castle: castle || "-", ep: "-" }
+      };
+    }
+
+    const match = san.match(/^(?:([KQRBN])?([a-h])?([1-8])?(x)?([a-h][1-8])(?:=([QRBN]))?)$/);
+    if (!match) return null;
+    const type = (match[1] || "P").toLowerCase();
+    const fromFile = match[2] ? match[2].charCodeAt(0) - 97 : null;
+    const fromRank = match[3] ? 8 - Number(match[3]) : null;
+    const captures = !!match[4];
+    const target = match[5];
+    const toCol = target.charCodeAt(0) - 97, toRow = 8 - Number(target[1]);
+    const promotion = match[6] ? match[6].toLowerCase() : "";
+    const candidates = [];
+    const board = position.board;
+    const fromPiece = position.white ? /[PNBRQK]/ : /[pnbrqk]/;
+
+    for (let fromRow = 0; fromRow < 8; fromRow++) {
+      for (let fromCol = 0; fromCol < 8; fromCol++) {
+        const piece = board[fromRow][fromCol];
+        if (!piece || !fromPiece.test(piece) || piece.toLowerCase() !== type ||
+            (fromFile !== null && fromFile !== fromCol) || (fromRank !== null && fromRank !== fromRow)) continue;
+        const dr = toRow - fromRow, dc = toCol - fromCol;
+        const targetPiece = board[toRow][toCol];
+        const targetIsEnemy = !!targetPiece && (targetPiece === targetPiece.toUpperCase()) !== position.white;
+        const enPassant = type === "p" && target === position.ep && Math.abs(dc) === 1 && !targetPiece;
+        let valid = false;
+        if (type === "p") {
+          const direction = position.white ? -1 : 1;
+          if (captures) valid = dr === direction && Math.abs(dc) === 1 && (targetIsEnemy || enPassant);
+          else if (!targetPiece && dc === 0 && dr === direction) valid = true;
+          else if (!targetPiece && dc === 0 && dr === 2 * direction &&
+              fromRow === (position.white ? 6 : 1) && !board[fromRow + direction][fromCol]) valid = true;
+          if ((toRow === 0 || toRow === 7) !== !!promotion) valid = false;
+        } else {
+          if (captures !== targetIsEnemy) continue;
+          if (!captures && targetPiece) continue;
+          if (type === "n") valid = (Math.abs(dr) === 2 && Math.abs(dc) === 1) || (Math.abs(dr) === 1 && Math.abs(dc) === 2);
+          else if (type === "k") valid = Math.max(Math.abs(dr), Math.abs(dc)) === 1;
+          else {
+            const diagonal = Math.abs(dr) === Math.abs(dc);
+            const straight = dr === 0 || dc === 0;
+            valid = (type === "q" && (diagonal || straight)) ||
+              (type === "r" && straight) || (type === "b" && diagonal);
+            if (valid) {
+              const stepRow = Math.sign(dr), stepCol = Math.sign(dc);
+              for (let r = fromRow + stepRow, c = fromCol + stepCol; r !== toRow || c !== toCol; r += stepRow, c += stepCol) {
+                if (board[r][c]) { valid = false; break; }
+              }
+            }
+          }
+        }
+        if (!valid) continue;
+
+        const nextBoard = board.map((rank) => rank.slice());
+        nextBoard[fromRow][fromCol] = "";
+        if (enPassant) nextBoard[toRow + (position.white ? 1 : -1)][toCol] = "";
+        nextBoard[toRow][toCol] = promotion ? (position.white ? promotion.toUpperCase() : promotion) : piece;
+        const king = position.white ? "K" : "k";
+        let kingRow = -1, kingCol = -1;
+        for (let r = 0; r < 8; r++) {
+          const c = nextBoard[r].indexOf(king);
+          if (c >= 0) { kingRow = r; kingCol = c; break; }
+        }
+        if (kingRow < 0 || openingSquareAttacked(nextBoard, kingRow, kingCol, !position.white)) continue;
+
+        let castle = position.castle;
+        if (type === "k") castle = castle.replace(position.white ? /[KQ]/g : /[kq]/g, "");
+        const fromSquare = `${String.fromCharCode(97 + fromCol)}${8 - fromRow}`;
+        const toSquare = target;
+        const rookRights = { a1: "Q", h1: "K", a8: "q", h8: "k" };
+        if (type === "r" && rookRights[fromSquare]) castle = castle.replace(rookRights[fromSquare], "");
+        if (rookRights[toSquare] && targetPiece && targetPiece.toLowerCase() === "r") {
+          castle = castle.replace(rookRights[toSquare], "");
+        }
+        const ep = type === "p" && Math.abs(dr) === 2
+          ? `${String.fromCharCode(97 + fromCol)}${8 - (fromRow + dr / 2)}`
+          : "-";
+        candidates.push({
+          uci: `${fromSquare}${toSquare}${promotion}`,
+          position: { board: nextBoard, white: !position.white, castle: castle || "-", ep }
+        });
+      }
+    }
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+
+  function parseOpeningPgn(pgn) {
+    const clean = String(pgn || "").replace(/\{[^}]*\}|;[^\r\n]*/g, " ").replace(/\$\d+/g, " ");
+    const tokens = clean.replace(/\d+\.(?:\.\.)?/g, " ").split(/\s+/).filter(Boolean);
+    const position = createOpeningPosition();
+    const moves = [];
+    for (const token of tokens) {
+      if (/^(?:1-0|0-1|1\/2-1\/2|\*)$/.test(token)) break;
+      const move = applyOpeningSan(position, token);
+      if (!move) return null;
+      moves.push(move.uci);
+      position.board = move.position.board;
+      position.white = move.position.white;
+      position.castle = move.position.castle;
+      position.ep = move.position.ep;
+    }
+    return moves.length ? moves : null;
+  }
+
+  function addOpeningPgn(tree, eco, name, pgn) {
+    const moves = parseOpeningPgn(pgn);
+    if (!moves) return false;
+    let node = tree;
+    for (const uci of moves) {
+      if (!node.moves[uci]) node.moves[uci] = { count: 0, labels: Object.create(null), eco };
+      const choice = node.moves[uci];
+      choice.count++;
+      choice.labels[name] = (choice.labels[name] || 0) + 1;
+      node.names[name] = (node.names[name] || 0) + 1;
+      node = node.children[uci] || (node.children[uci] = {
+        moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: !node.white
+      });
+    }
+    return true;
+  }
+
+  function buildOpeningBook(texts) {
+    const tree = { moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: true };
+    let parsedRows = 0, invalidRows = 0;
+    for (const text of texts) {
+      const lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i]) continue;
+        const columns = lines[i].split("\t");
+        if (columns.length < 3) { invalidRows++; continue; }
+        if (addOpeningPgn(tree, columns[0].trim(), columns[1].trim(), columns.slice(2).join("\t").trim())) parsedRows++;
+        else invalidRows++;
+      }
+    }
+    if (!parsedRows) throw new Error("Không đọc được biến thể hợp lệ nào từ các TSV khai cuộc");
+    if (invalidRows) console.warn(`[opening-book] Bỏ qua ${invalidRows} dòng TSV không hợp lệ.`);
+    return tree;
+  }
+
+  function requestOpeningBookFile(file) {
+    const url = `https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/${file}`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (error, text) => {
+        if (settled) return;
+        settled = true;
+        if (error) reject(error);
+        else resolve(text);
+      };
+      const fetchFile = () => {
+        if (typeof fetch !== "function") {
+          finish(new Error(`Không thể tải ${file}`));
+          return;
+        }
+        fetch(url, { mode: "cors", cache: "force-cache" })
+          .then((response) => {
+            if (!response.ok) throw new Error(`HTTP ${response.status} khi tải ${file}`);
+            return response.text();
+          })
+          .then((text) => finish(null, text))
+          .catch((error) => finish(error));
+      };
+      if (typeof GM_xmlhttpRequest === "function") {
+        try {
+          GM_xmlhttpRequest({
+            method: "GET", url, timeout: 15000,
+            onload: (response) => {
+              if (response.status >= 200 && response.status < 300) finish(null, response.responseText);
+              else fetchFile();
+            },
+            onerror: fetchFile,
+            ontimeout: fetchFile,
+            onabort: fetchFile
+          });
+        } catch (error) {
+          fetchFile();
+        }
+      } else fetchFile();
+    });
+  }
+
+  function loadOpeningBook() {
+    const files = OPENING_BOOK_FILES.map((file) => {
+      const key = OPENING_BOOK_CACHE_PREFIX + file;
+      try {
+        const cached = localStorage.getItem(key);
+        if (cached) return Promise.resolve(cached);
+      } catch (error) {
+        console.warn("[opening-book] Không thể đọc cache TSV.", error);
+      }
+      return requestOpeningBookFile(file).then((text) => {
+        try { localStorage.setItem(key, text); }
+        catch (error) { console.warn(`[opening-book] Không thể lưu cache ${file}.`, error); }
+        return text;
+      });
+    });
+    Promise.all(files).then((texts) => {
+      openingBookTree = buildOpeningBook(texts);
+      openingBookState = "ready";
+      lastKey = "";
+      scheduleTick(0, true);
+    }).catch((error) => {
+      openingBookState = "error";
+      console.error("[opening-book] Không tải được thư viện TSV; tiếp tục bằng engine.", error);
+    });
+  }
+
+  function findOpeningBookEntry(moveHistory, sideToMoveWhite) {
+    if (openingBookState !== "ready" || !openingBookTree || !openingBookHistoryValid) return null;
+    let node = openingBookTree;
+    for (const move of moveHistory) {
+      const uci = `${move.from}${move.to}${move.promo || ""}`;
+      node = node.children[uci];
+      if (!node) return null;
+    }
+    if (node.white !== sideToMoveWhite) return null;
+    const moves = Object.entries(node.moves).map(([uci, choice]) => {
+      const label = Object.entries(choice.labels).sort((a, b) => b[1] - a[1])[0];
+      return {
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promo: uci.slice(4),
+        rawCp: 0,
+        winPct: 50,
+        pvLine: [uci],
+        eco: choice.eco,
+        nameVi: label ? label[0] : "",
+        nameEn: label ? label[0] : "",
+        bookCount: choice.count
+      };
+    }).sort((a, b) => b.bookCount - a.bookCount);
+    if (!moves.length) return null;
+    const label = Object.entries(node.names).sort((a, b) => b[1] - a[1])[0];
+    const posName = label ? { vi: label[0], en: label[0] } : null;
+    return { moves, posName };
+  }
+
+  loadOpeningBook();
+
+  const KEY = "hmd_chess_cfg_v2_0";
+  const DEVICE_LIMITS = (() => {
+    const cores = Math.max(1, Number(navigator.hardwareConcurrency) || 1);
+    const reportedMemory = Number(navigator.deviceMemory);
+    const memoryGb = Number.isFinite(reportedMemory) && reportedMemory > 0
+      ? reportedMemory
+      : (cores <= 2 ? 2 : 4);
+    return {
+      hashMb: memoryGb <= 2 ? 64 : (memoryGb <= 4 ? 128 : 256),
+      threads: Math.max(1, Math.min(4, cores, memoryGb <= 2 ? 1 : (memoryGb <= 4 ? 2 : 4)))
+    };
+  })();
   const DEF = {
     enabled: true,
     lang: "vi",
@@ -285,6 +648,10 @@
     targetHighlight: true,
     limitEngineElo: false,
     targetElo: 1500,
+    hybridMaia: "maia5",
+    hybridStockfish: "sf19",
+    hybridCandidates: 5,
+    hybridDepth: 8,
     showBest: true,
     showScoreTag: true,
     showThreat: true,
@@ -308,15 +675,17 @@
   cfg.think = Math.max(150, Math.min(30000, Number(cfg.think) || 1500));
   cfg.multiPV = Math.max(1, Math.min(10, Number(cfg.multiPV) || 2));
   cfg.maxMoves = Math.max(1, Math.min(10, Number(cfg.maxMoves) || 5));
-  cfg.hashMb = Math.max(16, Math.min(2048, Number(cfg.hashMb) || 128));
-  cfg.threads = Math.max(1, Math.min(16, Number(cfg.threads) || 1));
+  cfg.hashMb = Math.max(16, Math.min(DEVICE_LIMITS.hashMb, Number(cfg.hashMb) || 128));
+  cfg.threads = Math.max(1, Math.min(DEVICE_LIMITS.threads, Number(cfg.threads) || 1));
   if (!cfg.uciOptions || typeof cfg.uciOptions !== "object" || Array.isArray(cfg.uciOptions)) cfg.uciOptions = {};
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} };
 
   let sf = null, sfBlobUrl = null, sfWasmBlobUrl = null, ready = false, job = null, jobAt = 0, cur = null;
   let engineOptions = Object.create(null);
   let engineLoadToken = 0, engineLoadTimer = 0;
+  let appliedEngineResources = { hashMb: null, threads: null };
   let bestMoves = [], threat = null, lastKey = "", pendingThreatAfterBest = false;
+  let moveAnalysis = null, pendingMoveReview = null, lastMoveReview = null;
   let revealTimer = null;
   let aborted = false;
   let boardHovered = false;
@@ -387,6 +756,13 @@
       coachMatePrefix: "Chiếu hết bắt buộc:",
       coachSurvivePrefix: "Chống đỡ tốt nhất:",
       coachTurnPrefix: "Lượt của bạn. Gợi ý:",
+      moveGrades: {
+        best: "Tốt nhất", great: "Nước hay", excellent: "Xuất sắc",
+        good: "Tốt", inaccuracy: "Chưa chính xác", mistake: "Sai lầm", blunder: "Thảm họa"
+      },
+      moveReviewPending: (move) => `Đang đánh giá nước ${move} bằng engine...`,
+      moveReviewUnavailable: (move) => `Chưa đủ dữ liệu engine để chấm điểm nước ${move}.`,
+      moveReviewResult: (move, grade, loss, accuracy) => `Nước ${move}: ${grade}; ước tính mất ${loss}% cơ hội thắng, độ chính xác ${accuracy}%.`,
       stInit: "Đang khởi tạo...",
       stResetting: "Đang reset nhanh engine...",
       stReadyBot: "Coach sẵn sàng (/play/computer)",
@@ -460,6 +836,13 @@
       coachMatePrefix: "Forced Mate:",
       coachSurvivePrefix: "Best survival:",
       coachTurnPrefix: "Your turn. Suggested move:",
+      moveGrades: {
+        best: "Best", great: "Great", excellent: "Excellent",
+        good: "Good", inaccuracy: "Inaccuracy", mistake: "Mistake", blunder: "Blunder"
+      },
+      moveReviewPending: (move) => `Evaluating ${move} with the engine...`,
+      moveReviewUnavailable: (move) => `Not enough engine data to grade ${move}.`,
+      moveReviewResult: (move, grade, loss, accuracy) => `${move}: ${grade}; estimated ${loss}% win chance lost, ${accuracy}% accuracy.`,
       stInit: "Initializing...",
       stResetting: "Fast resetting engine...",
       stReadyBot: "Coach ready (/play/computer)",
@@ -499,7 +882,7 @@
         effectiveDepth: cfg.maxDepth,
         effectiveThink: cfg.think,
         allowBook: cfg.useBook,
-        allowEarlyStop: cfg.earlyStop
+        allowEarlyStop: cfg.earlyStop && cfg.searchMode !== "depth"
       };
     }
     const ratio = (elo - 600) / (2800 - 600);
@@ -514,7 +897,9 @@
     else if (elo <= 1850) eloDepthCap = 11;
     else if (elo <= 2100) eloDepthCap = 14;
     else if (elo <= 2400) eloDepthCap = 18;
-    const effectiveDepth = Math.min(cfg.maxDepth, eloDepthCap);
+    const effectiveDepth = cfg.searchMode === "depth"
+      ? cfg.maxDepth
+      : Math.min(cfg.maxDepth, eloDepthCap);
     const eloThinkCap = Math.round(160 + Math.pow(ratio, 1.2) * (cfg.think - 160));
     const effectiveThink = Math.min(cfg.think, Math.max(150, eloThinkCap));
     return {
@@ -524,7 +909,7 @@
       effectiveDepth,
       effectiveThink,
       allowBook: cfg.useBook && elo >= 1350,
-      allowEarlyStop: false
+      allowEarlyStop: cfg.earlyStop && cfg.searchMode !== "depth"
     };
   }
 
@@ -657,14 +1042,15 @@
   function normalizeEngineConfigToOptions() {
     let changed = false;
     const bounded = [
-      ["hash", "hashMb"],
-      ["threads", "threads"],
-      ["multipv", "multiPV"]
+      ["hash", "hashMb", DEVICE_LIMITS.hashMb],
+      ["threads", "threads", DEVICE_LIMITS.threads],
+      ["multipv", "multiPV", 10]
     ];
-    bounded.forEach(([optionName, configName]) => {
+    bounded.forEach(([optionName, configName, deviceLimit]) => {
       const option = engineOptions[optionName];
       if (!option || option.type !== "spin") return;
-      const value = Math.max(option.min, Math.min(option.max, Number(cfg[configName]) || option.default || option.min));
+      const max = Math.max(option.min, Math.min(option.max, deviceLimit));
+      const value = Math.max(option.min, Math.min(max, Number(cfg[configName]) || option.default || option.min));
       if (value !== cfg[configName]) {
         cfg[configName] = value;
         changed = true;
@@ -696,7 +1082,18 @@
 
   function setEngineOption(name, value) {
     if (!ready) return false;
-    return postSupportedOption(name, value);
+    const key = String(name).toLowerCase();
+    const resourceKey = key === "hash" ? "hashMb" : (key === "threads" ? "threads" : null);
+    const numeric = Number(value);
+    if (resourceKey && Number.isFinite(numeric) && appliedEngineResources[resourceKey] === numeric) return true;
+    const posted = postSupportedOption(name, value);
+    if (posted && resourceKey && Number.isFinite(numeric)) {
+      const option = engineOptions[key];
+      appliedEngineResources[resourceKey] = option && option.type === "spin"
+        ? Math.max(option.min, Math.min(option.max, numeric))
+        : numeric;
+    }
+    return posted;
   }
 
   function applyEngineStrength() {
@@ -709,8 +1106,8 @@
     } else {
       setEngineOption("UCI_LimitStrength", "false");
     }
-    setEngineOption("Hash", cfg.hashMb);
-    setEngineOption("Threads", cfg.threads);
+    setEngineOption("Hash", Math.min(cfg.hashMb, DEVICE_LIMITS.hashMb));
+    setEngineOption("Threads", Math.min(cfg.threads, DEVICE_LIMITS.threads));
     setEngineOption("MultiPV", cfg.multiPV);
   }
 
@@ -754,6 +1151,52 @@
       });
     }
     return out;
+  }
+
+  function getAttackersToSquare(g, targetSq, byWhite) {
+    const attackers = [];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const piece = g[r][c];
+        if (!piece || (piece === piece.toUpperCase()) !== byWhite) continue;
+        if (getAttackedSquares(g, r, c).includes(targetSq)) {
+          attackers.push({ piece, square: idxToSq(r, c) });
+        }
+      }
+    }
+    return attackers;
+  }
+
+  function isKingAttacked(g, kingWhite) {
+    const king = kingWhite ? "K" : "k";
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        if (g[r][c] === king) {
+          return getAttackersToSquare(g, idxToSq(r, c), !kingWhite).length > 0;
+        }
+      }
+    }
+    return false;
+  }
+
+  function findNewlyHangingPieces(before, after, ownerWhite, movedTo) {
+    const hanging = [];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const piece = after[r][c];
+        const square = idxToSq(r, c);
+        if (!piece || (piece === piece.toUpperCase()) !== ownerWhite ||
+            piece.toLowerCase() === "p" || piece.toLowerCase() === "k" || square === movedTo) continue;
+        if (!getAttackersToSquare(before, square, !ownerWhite).length &&
+            getAttackersToSquare(after, square, !ownerWhite).length &&
+            !getAttackersToSquare(after, square, ownerWhite).length) {
+          hanging.push({ piece, square });
+        }
+      }
+    }
+    return hanging.sort((a, b) =>
+      (PIECE_VAL[b.piece.toLowerCase()] || 0) - (PIECE_VAL[a.piece.toLowerCase()] || 0)
+    );
   }
 
   function detectUnblockedAllies(g, fromSq, isWhite) {
@@ -851,7 +1294,7 @@
     }
     const newAttacks = getAttackedSquares(sim, toIdx.r, toIdx.c);
     const enemyKing = isWhite ? "k" : "K";
-    let givesCheck = false;
+    let givesCheck = isKingAttacked(sim, !isWhite);
     const threatenedTargets = [];
     const defendedAllies = [];
     newAttacks.forEach(sqName => {
@@ -928,6 +1371,13 @@
       tacticalParts.push(isVi
         ? `Đồng thời bảo vệ vững chắc cho ${defendedAllies.slice(0, 2).join(", ")}.`
         : `Also reinforces ${defendedAllies.slice(0, 2).join(", ")}.`);
+    }
+    const newlyHanging = findNewlyHangingPieces(g, sim, isWhite, move.to);
+    if (newlyHanging.length > 0) {
+      const pieces = newlyHanging.slice(0, 2).map(({ piece, square }) => `${pMap[piece.toLowerCase()]} (${square})`);
+      tacticalParts.push(isVi
+        ? `Lưu ý: ${pieces.join(", ")} vừa trở nên bị tấn công và không được bảo vệ.`
+        : `Watch out: ${pieces.join(", ")} became attacked and undefended.`);
     }
     if (move.isMateWin) {
       tacticalParts.push(isVi
@@ -1119,7 +1569,7 @@
   const titleWrap = el("div");
   titleWrap.style.cssText = "display:flex;align-items:center;gap:7px;";
   titleWrap.innerHTML = `<span style="font:700 16px Georgia,'Times New Roman',serif;color:#F3E6C8;letter-spacing:.3px;">Master Ches</span>`;
-  titleWrap.appendChild(el("span", CLS.badge, "v1.0.9"));
+  titleWrap.appendChild(el("span", CLS.badge, `v${SCRIPT_VERSION}`));
 
   const headBtns = el("div");
   headBtns.style.cssText = "display:flex;align-items:center;gap:5px;";
@@ -1243,7 +1693,7 @@
       cfg.threatMs = p.threat;
       cfg.multiPV = p.pv;
       cfg.maxMoves = p.pv;
-      cfg.hashMb = p.hash;
+      cfg.hashMb = Math.min(p.hash, DEVICE_LIMITS.hashMb);
       save();
       lastKey = "";
       syncUI();
@@ -1347,6 +1797,53 @@
   engineBox.appendChild(engineLbl);
   engineBox.appendChild(engineSelect);
   analysisInset.appendChild(engineBox);
+
+  const maiaRow = el("div");
+  maiaRow.style.cssText = "display:none;gap:6px;margin:6px 0;";
+  const maiaDownloadBtn = el("button", CLS.actBtn, "Tải/Tải lại mô hình Maia");
+  maiaDownloadBtn.type = "button";
+  maiaDownloadBtn.style.cssText = "flex:1;font-size:10px;";
+  maiaDownloadBtn.addEventListener("click", () => {
+    const id = cfg.engineId === "maia23" ? "maia23" : "maia5";
+    cfg.engineId = id;
+    save();
+    fastResetEngine();
+  });
+  const hybridMaiaSelect = el("select");
+  const hybridSfSelect = el("select");
+  [hybridMaiaSelect, hybridSfSelect].forEach((select) => {
+    select.style.cssText = "width:100%;background:#24170F;color:#F3E6C8;border:1px solid rgba(176,141,74,.55);border-radius:6px;padding:5px;font:10px ui-monospace,monospace;";
+  });
+  ["maia5", "maia23"].forEach((id) => {
+    const opt = document.createElement("option");
+    opt.value = id; opt.textContent = ENGINES[id].label;
+    hybridMaiaSelect.appendChild(opt);
+  });
+  ["sf19", "sf18", "sf10"].forEach((id) => {
+    const opt = document.createElement("option");
+    opt.value = id; opt.textContent = ENGINES[id].label;
+    hybridSfSelect.appendChild(opt);
+  });
+  hybridMaiaSelect.value = cfg.hybridMaia;
+  hybridSfSelect.value = cfg.hybridStockfish;
+  hybridMaiaSelect.addEventListener("change", () => {
+    cfg.hybridMaia = hybridMaiaSelect.value;
+    save();
+    if (cfg.engineId === "hybrid") fastResetEngine();
+  });
+  hybridSfSelect.addEventListener("change", () => {
+    cfg.hybridStockfish = hybridSfSelect.value;
+    save();
+    if (cfg.engineId === "hybrid") fastResetEngine();
+  });
+  maiaRow.appendChild(maiaDownloadBtn);
+  analysisInset.appendChild(maiaRow);
+  const hybridBox = el("div");
+  hybridBox.style.display = "none";
+  hybridBox.style.cssText += ";gap:6px;margin:6px 0;";
+  hybridBox.appendChild(hybridMaiaSelect);
+  hybridBox.appendChild(hybridSfSelect);
+  analysisInset.appendChild(hybridBox);
 
   const searchModeRow = el("div");
   searchModeRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10.5px;margin:2px 0 6px;";
@@ -1468,6 +1965,8 @@
   const mpvControl = makeNumericControl("multiPV", "multiPV", 1, 10, 1, "", "MultiPV");
   const hashControl = makeNumericControl("hash", "hashMb", 16, 2048, 16, " MB", "Hash");
   const threadControl = makeNumericControl("threads", "threads", 1, 16, 1, "", "Threads");
+  hashControl.input.max = String(DEVICE_LIMITS.hashMb);
+  threadControl.input.max = String(DEVICE_LIMITS.threads);
   const engineTuningGrid = el("div", CLS.grid2);
   engineTuningGrid.appendChild(mpvControl.wrap);
   engineTuningGrid.appendChild(hashControl.wrap);
@@ -1752,6 +2251,9 @@
     movesVal.textContent = `${cfg.maxMoves} ${T().movesUnit}`;
     if (document.activeElement !== movesInp) movesInp.value = String(cfg.maxMoves);
     if (document.activeElement !== engineSelect) engineSelect.value = cfg.engineId;
+    maiaRow.style.display = cfg.engineId === "maia5" || cfg.engineId === "maia23" ? "flex" : "none";
+    hybridBox.style.display = cfg.engineId === "hybrid" ? "grid" : "none";
+    hybridBox.style.gridTemplateColumns = "1fr 1fr";
     const mpvOption = engineOptions["multipv"];
     const hashOption = engineOptions["hash"];
     const threadsOption = engineOptions["threads"];
@@ -1763,16 +2265,23 @@
     mpvControl.input.title = mpvOption ? "Số PV engine thực sự phân tích" : "Engine không công bố UCI MultiPV";
     if (hashOption && hashOption.type === "spin") {
       hashControl.input.min = String(Math.max(16, hashOption.min));
-      hashControl.input.max = String(Math.min(2048, hashOption.max));
+      hashControl.input.max = String(Math.max(
+        Math.max(16, hashOption.min),
+        Math.min(DEVICE_LIMITS.hashMb, hashOption.max, 2048)
+      ));
     }
     if (threadsOption && threadsOption.type === "spin") {
       threadControl.input.min = String(Math.max(1, threadsOption.min));
-      threadControl.input.max = String(Math.min(16, threadsOption.max));
+      threadControl.input.max = String(Math.max(
+        Math.max(1, threadsOption.min),
+        Math.min(DEVICE_LIMITS.threads, threadsOption.max, 16)
+      ));
     }
-    threadControl.input.disabled = !threadsOption || threadsOption.type !== "spin" || threadsOption.max <= 1;
+    threadControl.input.disabled = !threadsOption || threadsOption.type !== "spin" ||
+      threadsOption.max <= 1 || DEVICE_LIMITS.threads <= 1;
     threadControl.input.title = threadControl.input.disabled
-      ? "Engine hiện tại là single-thread hoặc không hỗ trợ Threads"
-      : `Engine hỗ trợ tối đa ${Math.min(16, threadsOption.max)} Threads`;
+      ? "Engine hoặc thiết bị chỉ hỗ trợ một luồng"
+      : `Giới hạn theo thiết bị: ${Math.min(DEVICE_LIMITS.threads, threadsOption.max, 16)} Threads`;
     if (document.activeElement !== mpvControl.input) mpvControl.input.value = String(cfg.multiPV);
     if (document.activeElement !== hashControl.input) hashControl.input.value = String(cfg.hashMb);
     if (document.activeElement !== threadControl.input) threadControl.input.value = String(cfg.threads);
@@ -1901,7 +2410,9 @@
         coachBody.textContent = isVi
           ? "Dự đoán các nước đáp trả tiếp theo của đối thủ:"
           : "Predicted next moves for opponent:";
-        coachList.innerHTML = oppPredictions.slice(0, 3).map((pm, idx) => {
+        const reviewText = getMoveReviewText(lastMoveReview);
+        const reviewItem = reviewText ? `<li>${reviewText}</li>` : "";
+        coachList.innerHTML = reviewItem + oppPredictions.slice(0, 3).map((pm, idx) => {
           const replyHint = (pm.pvLine && pm.pvLine.length >= 2)
             ? (isVi ? ` → Bạn đáp trả: ${pm.pvLine[1].slice(0, 2)}→${pm.pvLine[1].slice(2, 4)}` : ` → Your reply: ${pm.pvLine[1].slice(0, 2)}→${pm.pvLine[1].slice(2, 4)}`)
             : "";
@@ -1909,7 +2420,8 @@
         }).join("");
       } else {
         coachBody.textContent = T().coachWaitBody;
-        coachList.innerHTML = "";
+        const reviewText = getMoveReviewText(lastMoveReview);
+        coachList.innerHTML = reviewText ? `<li>${reviewText}</li>` : "";
       }
       return;
     }
@@ -1939,7 +2451,63 @@
     const posBadge = move.posOpeningName ? (isVi ? ` [Thế cờ: ${move.posOpeningName}]` : ` [Position: ${move.posOpeningName}]`) : "";
     coachBody.textContent = `${T().coachTurnPrefix} ${info.headline}.${posBadge}`;
     const reasons = move.isDesperate ? info.reasons.concat([T().coachWarnTip]) : info.reasons;
-    coachList.innerHTML = reasons.map(r => `<li>${r}</li>`).join("");
+    const reviewText = getMoveReviewText(lastMoveReview);
+    coachList.innerHTML = (reviewText ? `<li>${reviewText}</li>` : "") + reasons.map(r => `<li>${r}</li>`).join("");
+  }
+
+  function getMoveReviewText(review) {
+    if (!review) return "";
+    const move = `${review.move.from}→${review.move.to}`;
+    if (review.status === "pending") return T().moveReviewPending(move);
+    if (review.status !== "rated") return T().moveReviewUnavailable(move);
+    return T().moveReviewResult(move, T().moveGrades[review.grade], review.lossPct, review.accuracy);
+  }
+
+  function classifyMoveReview(expectedWinPct, actualWinPct, isBestMove, secondBestWinPct) {
+    const loss = Math.max(0, expectedWinPct - actualWinPct);
+    let grade;
+    if (isBestMove && secondBestWinPct !== null && expectedWinPct < 98 && expectedWinPct - secondBestWinPct >= 15) {
+      grade = "great";
+    } else if (isBestMove) {
+      grade = "best";
+    } else if (loss <= 2) {
+      grade = "excellent";
+    } else if (loss <= 5) {
+      grade = "good";
+    } else if (loss <= 10) {
+      grade = "inaccuracy";
+    } else if (loss <= 20) {
+      grade = "mistake";
+    } else {
+      grade = "blunder";
+    }
+    const accuracy = Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669));
+    return { grade, lossPct: Math.round(loss), accuracy: Math.round(accuracy) };
+  }
+
+  function finishMoveReview(place, playerWhite, sideWhite, scoredMoves) {
+    const review = pendingMoveReview;
+    if (!review || review.afterPlace !== place || review.playerWhite !== playerWhite ||
+        sideWhite === playerWhite) return;
+    if (scoredMoves.length > 0) {
+      const actualWinPct = 100 - scoredMoves[0].winPct;
+      const isBestMove = review.move.from === review.bestMove.from &&
+        review.move.to === review.bestMove.to &&
+        (review.move.promo || "") === (review.bestMove.promo || "");
+      lastMoveReview = {
+        status: "rated",
+        move: review.move,
+        playerWhite: review.playerWhite,
+        ...classifyMoveReview(review.bestWinPct, actualWinPct, isBestMove, review.secondBestWinPct)
+      };
+    } else {
+      lastMoveReview = {
+        status: "unavailable",
+        move: review.move,
+        playerWhite: review.playerWhite
+      };
+    }
+    pendingMoveReview = null;
   }
 
   function revokeEngineBlobs() {
@@ -2056,6 +2624,26 @@
     } catch (e) {}
   }
 
+  async function readCustomAssetDB(key) {
+    try {
+      const db = await openEngineDB();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(ENGINE_STORE, "readonly");
+        const req = tx.objectStore(ENGINE_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch (e) { return null; }
+  }
+
+  async function writeCustomAssetDB(key, value) {
+    try {
+      const db = await openEngineDB();
+      const tx = db.transaction(ENGINE_STORE, "readwrite");
+      tx.objectStore(ENGINE_STORE).put(value, key);
+    } catch (e) {}
+  }
+
   function fetchEngineAssetWithFallback(url, responseType, onSuccess, onFailure) {
     let settled = false;
     const doneOk = (res) => { if (!settled) { settled = true; onSuccess(res); } };
@@ -2100,7 +2688,7 @@
     if (engineInflight[engineId]) { engineInflight[engineId].push({ onSuccess, onFailure }); return; }
     engineInflight[engineId] = [{ onSuccess, onFailure }];
     const finishOk = (assets, source = "net") => {
-      engineCache[engineId] = assets;
+      if (engineId === cfg.engineId) engineCache[engineId] = assets;
       if (source === "net") writeEngineToDB(engineId, assets);
       const waiters = engineInflight[engineId] || [];
       delete engineInflight[engineId];
@@ -2137,9 +2725,99 @@
     });
   }
 
+  const ORT_VERSION = "1.20.1";
+  const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+  let ortRuntimeCache = null;
+
+  async function loadOrtRuntime(onSuccess, onFailure) {
+    if (ortRuntimeCache) { onSuccess(ortRuntimeCache); return; }
+    const cached = await readCustomAssetDB("maia:ort-runtime");
+    if (cached && cached.jsText && cached.mjsText && cached.wasmData) {
+      ortRuntimeCache = cached;
+      onSuccess(cached);
+      return;
+    }
+    fetchEngineAssetWithFallback(ORT_BASE + "ort.wasm.min.js", "text", (jsResult) => {
+      fetchEngineAssetWithFallback(ORT_BASE + "ort-wasm-simd-threaded.mjs", "text", (mjsResult) => {
+        fetchEngineAssetWithFallback(ORT_BASE + "ort-wasm-simd-threaded.wasm", "arraybuffer", (wasmResult) => {
+          const assets = {
+            jsText: jsResult.responseText || "",
+            mjsText: mjsResult.responseText || "",
+            wasmData: wasmResult.response
+          };
+          if (!assets.jsText || !assets.mjsText || !assets.wasmData) { onFailure(new Error("Bộ chạy ONNX không hợp lệ")); return; }
+          ortRuntimeCache = assets;
+          writeCustomAssetDB("maia:ort-runtime", assets);
+          onSuccess(assets);
+        }, onFailure);
+      }, onFailure);
+    }, onFailure);
+  }
+
+  async function loadMaiaModel(engineId, onSuccess, onFailure) {
+    const engine = ENGINES[engineId];
+    if (!engine || engine.kind !== "maia") { onFailure(new Error("Maia không hợp lệ")); return; }
+    const cached = await readCustomAssetDB(`maia:${engineId}:model`);
+    if (cached && cached.modelBuffer) { onSuccess(cached.modelBuffer); return; }
+    fetchEngineAssetWithFallback(engine.modelUrl, "arraybuffer", (result) => {
+      const modelBuffer = result.response;
+      if (!modelBuffer || modelBuffer.byteLength < 1000000) { onFailure(new Error("Mô hình Maia tải về không hợp lệ")); return; }
+      writeCustomAssetDB(`maia:${engineId}:model`, { modelBuffer });
+      onSuccess(modelBuffer);
+    }, onFailure);
+  }
+
+  function maiaWorkerBody() {
+    return [
+      "(function(){",
+      "var files='abcdefgh', moves=[], moveIndex=Object.create(null);",
+      "(function(){for(var r1=0;r1<8;r1++)for(var f1=0;f1<8;f1++){var a=files[f1]+(r1+1);for(var r2=0;r2<8;r2++)for(var f2=0;f2<8;f2++){var b=files[f2]+(r2+1),u=a+b;moveIndex[u]=moves.length;moves.push(u);}}",
+      "for(var f1=0;f1<8;f1++)for(var f2=0;f2<8;f2++)for(var p=0;p<4;p++){var pr=['q','r','b','n'],u=files[f1]+'7'+files[f2]+'8'+pr[p];moveIndex[u]=moves.length;moves.push(u);}})();",
+      "function own(p,w){return p?(w?(p===p.toUpperCase()):(p===p.toLowerCase())):false;}",
+      "var dr=[[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]], kn=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];",
+      "function mirrorMove(u){return u[0]+(9-(+u[1]))+u[2]+(9-(+u[3]))+u.slice(4)}",
+      "function parse(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),g=[],r,c,i,ch,z;for(r=0;r<8;r++){var row=[];for(i=0;i<rows[r].length;i++){ch=rows[r][i];if(ch>='1'&&ch<='8'){z=+ch;while(z--)row.push('')}else row.push(ch)}g.push(row)}var ep=p[3]&&p[3]!=='-'?{r:8-(+p[3][1]),c:files.indexOf(p[3][0])}:null;return{g:g,w:p[1]!=='b',cs:p[2]||'-',ep:ep}}",
+      "function clone(g){return g.map(function(row){return row.slice()})}",
+      "function att(g,r,c,byW){var pr=byW?1:-1,p=byW?'P':'p',n=byW?'N':'n',b=byW?'B':'b',rk=byW?'R':'r',q=byW?'Q':'q',k=byW?'K':'k',i,rr,cc,x;if(r+pr>=0&&r+pr<8){if(c>0&&g[r+pr][c-1]===p)return true;if(c<7&&g[r+pr][c+1]===p)return true}for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr>=0&&rr<8&&cc>=0&&cc<8&&g[rr][cc]===n)return true}for(i=0;i<8;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(i<4?(x===rk||x===q):(x===b||x===q))return true;if(x===k)return true;break}rr+=dr[i][0];cc+=dr[i][1]}return false}",
+      "function inCheck(g,w){for(var r=0;r<8;r++)for(var c=0;c<8;c++)if(g[r][c]===(w?'K':'k'))return att(g,r,c,!w);return false}",
+      "function legal(fen){var s=parse(fen),g=s.g,w=s.w,out=[],r,c,p,lp,i,rr,cc,x,d;function add(fr,fc,tr,tc,pr,fl){var ng=clone(g),piece=ng[fr][fc];ng[fr][fc]='';if(fl==='ep')ng[fr][tc]='';ng[tr][tc]=pr?(w?pr.toUpperCase():pr):piece;if(fl==='oo'){ng[fr][5]=ng[fr][7];ng[fr][7]=''}if(fl==='ooo'){ng[fr][3]=ng[fr][0];ng[fr][0]=''}if(!inCheck(ng,w))out.push(files[fc]+(8-fr)+files[tc]+(8-tr)+(pr||''))}for(r=0;r<8;r++)for(c=0;c<8;c++){p=g[r][c];if(!p||!own(p,w))continue;lp=p.toLowerCase();if(lp==='p'){d=w?-1:1;rr=r+d;if(rr>=0&&rr<8){if(!g[rr][c]){if(rr===0||rr===7)for(i=0;i<4;i++)add(r,c,rr,c,['q','r','b','n'][i]);else{add(r,c,rr,c);if(r==(w?6:1)&&!g[r+2*d][c])add(r,c,r+2*d,c,'','dp')}for(i=-1;i<=1;i+=2){cc=c+i;if(cc<0||cc>7)continue;if(g[rr][cc]&&!own(g[rr][cc],w)){if(rr===0||rr===7)for(var q=0;q<4;q++)add(r,c,rr,cc,['q','r','b','n'][q]);else add(r,c,rr,cc)}else if(!g[rr][cc]&&s.ep&&s.ep.r===rr&&s.ep.c===cc)add(r,c,rr,cc,'','ep')}}}else if(lp==='n'){for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr>=0&&rr<8&&cc>=0&&cc<8&&( !g[rr][cc]||!own(g[rr][cc],w)))add(r,c,rr,cc)}}else{var start=lp==='b'?4:0,end=lp==='r'?4:(lp==='b'?8:(lp==='q'?8:8));for(i=start;i<end;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(!own(x,w))add(r,c,rr,cc);break}add(r,c,rr,cc);if(lp==='k')break;rr+=dr[i][0];cc+=dr[i][1]}}}}return out}",
+      "function tokenize(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),b=p[1]==='b',t=new Float32Array(768),pm={p:0,n:1,b:2,r:3,q:4,k:5},r,c,i,ch,row,lp,isB,sq,idx;for(r=0;r<8;r++){c=0;row=rows[r];for(i=0;i<row.length;i++){ch=row[i];if(ch>='1'&&ch<='8'){c+=+ch}else{lp=ch.toLowerCase();isB=(ch===lp);sq=(b?r:(7-r))*8+c;idx=pm[lp]+((b?!isB:isB)?6:0);t[sq*12+idx]=1;c++}}}return t}",
+      "var sessionP=null,fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',modelName='Maia-3',uciElo=1500,limit=false,multiPV=1,chain=Promise.resolve();",
+      "function handle(line){if(line&&typeof line==='object'&&line.type==='init'){modelName=line.name||'Maia-3';ort.env.wasm.numThreads=(self.crossOriginIsolated?Math.min(2,self.navigator.hardwareConcurrency||2):1);ort.env.wasm.wasmPaths={mjs:line.mjsUrl,wasm:line.wasmUrl};sessionP=ort.InferenceSession.create(new Uint8Array(line.modelBuf),{graphOptimizationLevel:'basic',executionProviders:['wasm']});return sessionP.then(function(){},function(e){throw e});}line=String(line||'').trim();if(line==='uci'){postMessage('id name '+modelName);postMessage('option name UCI_Elo type spin default 1500 min 600 max 2600');postMessage('option name UCI_LimitStrength type check default false');postMessage('option name MultiPV type spin default 1 min 1 max 20');postMessage('uciok');return}if(line==='isready'){return(sessionP||Promise.reject('no session')).then(function(){postMessage('readyok')})}var m=line.match(/^setoption name (.+?) value (.+)$/);if(m){if(m[1]==='UCI_Elo')uciElo=Math.max(600,Math.min(2600,+m[2]||1500));else if(m[1]==='UCI_LimitStrength')limit=m[2]==='true';else if(m[1]==='MultiPV')multiPV=Math.max(1,Math.min(20,+m[2]||1));return}if(line.indexOf('position fen ')===0){fen=line.slice(13).trim();return}if(line.indexOf('go ')===0||line==='go'){return(sessionP||Promise.reject('no session')).then(function(sess){var lm=legal(fen);if(!lm.length){postMessage('bestmove (none)');return}var turnB=fen.split(/\\s+/)[1]==='b',elo=limit?uciElo:2600,feeds={tokens:new ort.Tensor('float32',tokenize(fen),[1,64,12]),elo_self:new ort.Tensor('float32',new Float32Array([elo]),[1]),elo_oppo:new ort.Tensor('float32',new Float32Array([elo]),[1])};return sess.run(feeds).then(function(out){var lv=out.logits_value.data,mx=Math.max(lv[0],lv[1],lv[2]),a=Math.exp(lv[0]-mx),b=Math.exp(lv[1]-mx),c=Math.exp(lv[2]-mx),wp=(c+.5*b)/(a+b+c),cp=Math.round(400*Math.log10(Math.max(.0001,wp)/Math.max(.0001,1-wp))),lmv=out.logits_move.data,scored=[];for(var i=0;i<lm.length;i++){var u=lm[i],k=turnB?mirrorMove(u):u,idx=moveIndex[k];scored.push({uci:u,logit:idx!==undefined?lmv[idx]:-1e9})}scored.sort(function(x,y){return y.logit-x.logit});var top=scored[0].logit,n=Math.min(multiPV,scored.length);for(i=0;i<n;i++){var mvCp=i===0?cp:cp-Math.round(Math.max(0,top-scored[i].logit)*30);postMessage('info depth 1 multipv '+(i+1)+' score cp '+mvCp+' pv '+scored[i].uci)}postMessage('bestmove '+scored[0].uci)})})}}",
+      "self.onmessage=function(e){chain=chain.then(function(){return handle(e.data)}).catch(function(err){postMessage('info string Maia error: '+(err&&err.message||err))})};",
+      "})();"
+    ].join("\n");
+  }
+
+  function spawnMaiaWorker(token, engineId, modelBuffer, runtime) {
+    if (token !== engineLoadToken) return;
+    try {
+      revokeEngineBlobs();
+      const mjsUrl = URL.createObjectURL(new Blob([runtime.mjsText], { type: "application/javascript" }));
+      const wasmUrl = URL.createObjectURL(new Blob([runtime.wasmData], { type: "application/wasm" }));
+      sfBlobUrl = URL.createObjectURL(new Blob([runtime.jsText + "\n;\n" + maiaWorkerBody()], { type: "application/javascript" }));
+      sfWasmBlobUrl = mjsUrl;
+      sf = new Worker(sfBlobUrl);
+      sf.onmessage = onEngine;
+      sf.onerror = (e) => {
+        if (token !== engineLoadToken) return;
+        fallbackEngine(token, engineId, e && e.message ? e.message : "Maia worker bị chặn");
+      };
+      sf.postMessage({ type: "init", modelBuf: modelBuffer, mjsUrl, wasmUrl, name: ENGINES[engineId].label }, [modelBuffer]);
+      sf.postMessage("uci");
+    } catch (e) {
+      fallbackEngine(token, engineId, e && e.message ? e.message : "không tạo được Maia worker");
+    }
+  }
+
   function loadEngine(token = ++engineLoadToken, engineId = cfg.engineId) {
     if (token !== engineLoadToken) return;
     const engine = ENGINES[engineId] || ENGINES.sf19;
+    appliedEngineResources = { hashMb: null, threads: null };
+    Object.keys(engineCache).forEach(id => {
+      if (id !== engineId) delete engineCache[id];
+    });
+    if (engineId !== "maia5" && engineId !== "maia23") ortRuntimeCache = null;
     stopEngineLoadTimer();
     stopEngineWorker();
     revokeEngineBlobs();
@@ -2176,6 +2854,7 @@
     lastKey = ""; lastBoardRef = null; obsTarget = null;
     if (obs) { try { obs.disconnect(); } catch (e) {} obs = null; }
     turnOverride = null;
+    openingBookHistoryValid = false;
     boardState = { castle: { K: 1, Q: 1, k: 1, q: 1 }, prev: null, prevGrid: null, moveHistory: [], lastMove: null, count: 0, pawns: "", half: 0 };
     aborted = false; cfg.enabled = true; save(); syncUI();
     loadEngine(token, cfg.engineId);
@@ -2184,6 +2863,10 @@
 
   function getBoard() {
     const selectors = [
+      "cg-board",
+      ".cg-wrap cg-board",
+      ".cg-wrap",
+      "chessground",
       "wc-chess-board", "chess-board", "[id^='board-']",
       "[class*='board-layout-chessboard'] [class*='board']", ".board"
     ];
@@ -2211,6 +2894,24 @@
       if (/^[1-8]{2}$/.test(ds)) return ds;
       if (/^[a-h][1-8]$/i.test(ds)) return `${ds.toLowerCase().charCodeAt(0) - 96}${ds[1]}`;
     }
+    const lichessBoard = e.closest && (e.closest("cg-board") || e.closest(".cg-wrap"));
+    if (lichessBoard) {
+      const br = lichessBoard.getBoundingClientRect();
+      const er = e.getBoundingClientRect();
+      if (br.width > 10 && br.height > 10 && er.width > 0 && er.height > 0) {
+        const gx = Math.floor((er.left + er.width / 2 - br.left) / (br.width / 8));
+        const gy = Math.floor((er.top + er.height / 2 - br.top) / (br.height / 8));
+        if (gx >= 0 && gx < 8 && gy >= 0 && gy < 8) {
+          const host = lichessBoard.closest ? lichessBoard.closest(".cg-wrap") : null;
+          const orientationRoot = host || lichessBoard;
+          const cn = String(orientationRoot.className || "");
+          const white = /\borientation-white\b/.test(cn) || !/\borientation-black\b/.test(cn);
+          const col = white ? gx : 7 - gx;
+          const row = white ? gy : 7 - gy;
+          return `${col + 1}${8 - row}`;
+        }
+      }
+    }
     const cn = String(e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className);
     const m = cn.match(/square-(\d\d)/);
     if (m) return m[1];
@@ -2224,6 +2925,13 @@
     const dp = p.getAttribute && (p.getAttribute("data-piece") || p.getAttribute("piece"));
     if (dp && /^[wb][pnbrqk]$/i.test(dp)) return dp.toLowerCase();
     const cn = String(p.className && p.className.baseVal !== undefined ? p.className.baseVal : p.className);
+    const lichessColor = /\b(white|black)\b/.exec(cn);
+    const lichessType = /\b(pawn|knight|bishop|rook|queen|king)\b/.exec(cn);
+    if (lichessColor && lichessType) {
+      const color = lichessColor[1] === "white" ? "w" : "b";
+      const type = lichessType[1][0];
+      return `${color}${type === "k" ? "k" : type === "q" ? "q" : type === "r" ? "r" : type === "b" ? "b" : type === "n" ? "n" : "p"}`;
+    }
     const m = cn.match(/(?:^|\s|-)([wb][pnbrqk])(?:\s|$|-)/);
     if (m) return m[1];
     const href = (p.getAttribute && (p.getAttribute("href") || p.getAttribute("xlink:href"))) || "";
@@ -2362,8 +3070,6 @@
     }
     if (line === "uciok") {
       normalizeEngineConfigToOptions();
-      postSupportedOption("Hash", cfg.hashMb);
-      postSupportedOption("Threads", cfg.threads);
       postSupportedOption("MultiPV", cfg.multiPV);
       applySavedUciOptions();
       renderUciOptions();
@@ -2392,12 +3098,17 @@
         job.mate = s[1] === "mate" ? +s[2] : null;
       }
       if ((job.kind === "best" || job.kind === "opp_predict") && pvFullM) {
+        if (depthNum < job.iterationDepth) return;
+        if (depthNum > job.iterationDepth) {
+          job.iterationDepth = depthNum;
+          job.iterationPvs = [];
+        }
         const pvTokens = pvFullM[1].trim().split(/\s+/);
         const moveParts = pvTokens[0].match(/^([a-h][1-8])([a-h][1-8])([qrbn]?)$/);
         if (!moveParts) return;
         const idx = pvIdxM ? (+pvIdxM[1] - 1) : 0;
         if (idx < 0 || idx >= 10 || !s) return;
-        const previousPv = job.pvs[idx];
+        const previousPv = job.iterationPvs[idx];
         if (previousPv && previousPv.depth > depthNum) return;
         let rawCp = 0, isMateWin = false, isMateLoss = false, mateIn = 0;
         const val = +s[2];
@@ -2409,14 +3120,17 @@
           rawCp = val;
         }
         const winPct = isMateWin ? 100 : (isMateLoss ? 0 : cpToWinPct(rawCp));
-        job.pvs[idx] = {
+        job.iterationPvs[idx] = {
           from: moveParts[1], to: moveParts[2], promo: moveParts[3] || "",
           pvLine: pvTokens, rawCp, winPct, isMateWin, isMateLoss, mateIn,
           scoreText: isMateWin ? `M${mateIn}` : (isMateLoss ? `-M${mateIn}` : `${winPct}%`),
           depth: depthNum
         };
-        const readyCount = job.pvs.filter(Boolean).length;
-        if (depthNum >= 2 && readyCount >= 1) {
+        const readyCount = job.iterationPvs.filter(Boolean).length;
+        if (readyCount < job.requiredPvs) return;
+        job.pvs = job.iterationPvs.slice();
+        const canPublish = job.searchMode !== "depth" || depthNum >= job.targetDepth;
+        if (canPublish && (job.searchMode === "depth" || depthNum >= 2)) {
           if (job.kind === "best") {
             bestMoves = sanitizeMoves(job.pvs, job.ctx.white, true);
             draw();
@@ -2431,10 +3145,19 @@
           }
         }
         const eloP = getEloParams();
-        const requiredPvs = Math.min(cfg.multiPV, cfg.maxMoves);
-        if (eloP.allowEarlyStop && !job.stopping && readyCount >= Math.max(1, requiredPvs)) {
+        if (job.allowEarlyStop && !job.stopping) {
           const elapsed = Date.now() - jobAt;
           const anyMateFound = job.pvs.some(p => p && p.isMateWin && p.mateIn <= 3);
+          const rootMove = job.pvs[0];
+          if (rootMove && job.lastStabilityDepth !== depthNum) {
+            const rootKey = `${rootMove.from}${rootMove.to}${rootMove.promo || ""}`;
+            job.stableDepthCount = job.lastStableMove === rootKey ? job.stableDepthCount + 1 : 1;
+            job.lastStableMove = rootKey;
+            job.lastStabilityDepth = depthNum;
+          }
+          const stable = depthNum >= job.minStableDepth &&
+            elapsed >= job.minStableTime &&
+            job.stableDepthCount >= job.stableDepthsRequired;
           const dominant = (
             cfg.multiPV >= 2 &&
             depthNum >= Math.min(18, eloP.effectiveDepth) &&
@@ -2442,7 +3165,7 @@
             job.pvs[0] && job.pvs[1] &&
             (job.pvs[0].rawCp - job.pvs[1].rawCp >= 350)
           );
-          if (anyMateFound || dominant) {
+          if (anyMateFound || stable || dominant) {
             job.stopping = true;
             sf.postMessage("stop");
           }
@@ -2477,7 +3200,29 @@
 
   function startJob(kind, isForce, c) {
     const eloP = getEloParams();
-    job = { kind, ctx: c, isForce, cancel: false, stopping: false, score: null, mate: null, pvs: [] };
+    setEngineOption("Hash", Math.min(cfg.hashMb, DEVICE_LIMITS.hashMb));
+    setEngineOption("Threads", Math.min(cfg.threads, DEVICE_LIMITS.threads));
+    const predPv = Math.max(2, Math.min(4, cfg.multiPV));
+    const depthSearch = kind !== "threat" && cfg.searchMode === "depth";
+    const profilePolicy = {
+      bullet: { minDepth: 4, stableDepths: 2, minThinkRatio: 0.15 },
+      blitz: { minDepth: 6, stableDepths: 2, minThinkRatio: 0.2 },
+      rapid: { minDepth: 6, stableDepths: 2, minThinkRatio: 0.15 },
+      default: { minDepth: 5, stableDepths: 2, minThinkRatio: 0.25 }
+    };
+    const policy = profilePolicy[cfg.speedProfile] || profilePolicy.default;
+    const requiredPvs = kind === "threat" ? 1 : (kind === "opp_predict" ? predPv : cfg.multiPV);
+    job = {
+      kind, ctx: c, isForce, cancel: false, stopping: false, score: null, mate: null, pvs: [],
+      iterationPvs: [], iterationDepth: 0, requiredPvs,
+      searchMode: depthSearch ? "depth" : "time",
+      targetDepth: depthSearch ? eloP.effectiveDepth : 0,
+      allowEarlyStop: kind !== "threat" && !depthSearch && eloP.allowEarlyStop && cfg.earlyStop,
+      minStableDepth: policy.minDepth,
+      stableDepthsRequired: policy.stableDepths,
+      minStableTime: Math.max(100, Math.round(eloP.effectiveThink * policy.minThinkRatio)),
+      stableDepthCount: 0, lastStableMove: "", lastStabilityDepth: 0
+    };
     jobAt = Date.now();
     engineBusy = true;
     fab.classList.add("think");
@@ -2486,11 +3231,13 @@
       sf.postMessage(`position fen ${c.place} ${c.white ? "b" : "w"} ${c.cs} - 0 1`);
       sf.postMessage(`go movetime ${cfg.threatMs}`);
     } else if (kind === "opp_predict") {
-      const predPv = Math.max(2, Math.min(4, cfg.multiPV));
-      const predTime = Math.max(220, Math.min(900, Math.round(eloP.effectiveThink * 0.45)));
       setEngineOption("MultiPV", predPv);
       sf.postMessage(`position fen ${c.place} ${c.white ? "w" : "b"} ${c.cs} ${c.ep} ${c.half} 1`);
-      sf.postMessage(`go movetime ${predTime}`);
+      if (depthSearch) sf.postMessage(`go depth ${eloP.effectiveDepth}`);
+      else {
+        const predTime = Math.max(220, Math.min(900, Math.round(eloP.effectiveThink * 0.45)));
+        sf.postMessage(`go movetime ${predTime}`);
+      }
     } else {
       setEngineOption("MultiPV", cfg.multiPV);
       sf.postMessage(`position fen ${c.place} ${c.white ? "w" : "b"} ${c.cs} ${c.ep} ${c.half} 1`);
@@ -2522,6 +3269,9 @@
     job = null;
     fab.classList.remove("think");
     if (!j || j.cancel) return;
+    if (j.searchMode === "depth") {
+      j.pvs = j.iterationPvs.filter(item => item && item.depth >= j.targetDepth);
+    }
     const board = getBoard();
     if (!board) return;
     const now = readBoard(board);
@@ -2553,6 +3303,7 @@
         const pc = at(item.from);
         if (pc && oppMask.test(pc)) oppCandidates.push(item);
       }
+      const hasEvaluatedReply = oppCandidates.length > 0;
       if (m) {
         const pcMain = at(m[1]);
         const hasMain = oppCandidates.some(x => x.from === m[1] && x.to === m[2] && (x.promo || "") === (m[3] || ""));
@@ -2570,6 +3321,12 @@
         updateBalanceBar(100 - oppPreds[0].winPct, j.ctx.playerWhite);
         if (cfg.showThreat) threat = { from: oppPreds[0].from, to: oppPreds[0].to, scoreText: oppPreds[0].scoreText };
       }
+      finishMoveReview(
+        j.ctx.place,
+        j.ctx.playerWhite,
+        j.ctx.white,
+        hasEvaluatedReply ? oppPreds : []
+      );
       draw();
       updateCoachCard(now.g, null, j.ctx.playerWhite, true, oppPreds);
       const isVi = cfg.lang !== "en";
@@ -2612,6 +3369,27 @@
         winPct: legalCandidates[0] ? legalCandidates[0].winPct : 30
       });
     }
+    const evaluatedMoves = sanitizeMoves(
+      legalCandidates.filter(candidate => Number.isFinite(candidate.depth) && candidate.depth > 0),
+      j.ctx.white,
+      true
+    );
+    if (j.ctx.isMyTurn) {
+      if (evaluatedMoves.length > 0) {
+        moveAnalysis = {
+          place: j.ctx.place,
+          playerWhite: j.ctx.playerWhite,
+          sideWhite: j.ctx.white,
+          bestMove: evaluatedMoves[0],
+          bestWinPct: evaluatedMoves[0].winPct,
+          secondBestWinPct: evaluatedMoves[1] ? evaluatedMoves[1].winPct : null
+        };
+      } else {
+        moveAnalysis = null;
+      }
+    } else {
+      finishMoveReview(j.ctx.place, j.ctx.playerWhite, j.ctx.white, evaluatedMoves);
+    }
     let computedMoves = sanitizeMoves(legalCandidates, j.ctx.white);
     if (computedMoves.length === 0 && m) {
       const pv0 = j.pvs.find(Boolean);
@@ -2639,7 +3417,7 @@
 
   function getPieceNodes(board) {
     const rootNode = board.shadowRoot || board;
-    const nodes = [].slice.call(rootNode.querySelectorAll(".piece, [class*='piece-'], [data-piece], use"));
+    const nodes = [].slice.call(rootNode.querySelectorAll("piece, cg-piece, .piece, [class*='piece-'], [data-piece], use"));
     const br = board.getBoundingClientRect();
     return nodes.filter(n => {
       if (n.closest && n.closest(".promotion-window, [class*='captured']")) return false;
@@ -2649,6 +3427,12 @@
   }
 
   function isWhite(board) {
+    const lichessRoot = board.closest && (board.closest(".cg-wrap") || board.closest("[class*='cg-']"));
+    if (lichessRoot) {
+      const cn = String(lichessRoot.className || "");
+      if (/\borientation-white\b/.test(cn)) return true;
+      if (/\borientation-black\b/.test(cn)) return false;
+    }
     const ps = getPieceNodes(board);
     let a = null;
     for (let i = 0; i < ps.length; i++) {
@@ -2743,7 +3527,7 @@
     return { from: sideDis[0].sqAlg, to: sideApp[0].sqAlg, piece: sideDis[0].piece, isWhite: movedWhite };
   }
 
-  function observe(b) {
+  function observe(b, playerWhite) {
     if (!Array.isArray(boardState.moveHistory)) boardState.moveHistory = [];
     if (turnOverride && turnOverride.place && turnOverride.place !== b.place) turnOverride = null;
     if (b.place === START_FEN) {
@@ -2756,19 +3540,68 @@
       boardState.castle = { K: 1, Q: 1, k: 1, q: 1 };
       boardState.half = 0;
       boardState.moveHistory = [];
+      openingBookHistoryValid = true;
       boardState.lastMove = null;
+      moveAnalysis = null;
+      pendingMoveReview = null;
+      lastMoveReview = null;
       boardState.prevGrid = b.g.map(row => row.slice());
       boardState.prev = b.place; boardState.count = b.count; boardState.pawns = b.pawns;
       return;
     }
+    if (!boardState.prev) openingBookHistoryValid = false;
     if (boardState.prev && boardState.prev !== b.place && boardState.prevGrid) {
+      const previousPlace = boardState.prev;
+      const previousAnalysis = moveAnalysis;
+      if (pendingMoveReview && pendingMoveReview.afterPlace !== previousPlace) pendingMoveReview = null;
       const stepMove = inferMoveBetweenGrids(boardState.prevGrid, b.g);
       if (stepMove) {
+        moveAnalysis = null;
+        const destination = sqToIdx(stepMove.to);
+        const landedPiece = b.g[destination.r][destination.c];
+        stepMove.promo = stepMove.piece.toLowerCase() === "p" && landedPiece && landedPiece.toLowerCase() !== "p"
+          ? landedPiece.toLowerCase()
+          : "";
         boardState.moveHistory.push(stepMove);
         boardState.lastMove = { ...stepMove, place: b.place };
-        if (boardState.moveHistory.length > 120) boardState.moveHistory.shift();
+        if (boardState.moveHistory.length > 120) {
+          boardState.moveHistory.shift();
+          openingBookHistoryValid = false;
+        }
+        if (stepMove.isWhite === playerWhite) {
+          if (previousAnalysis && previousAnalysis.place === previousPlace &&
+              previousAnalysis.playerWhite === playerWhite && previousAnalysis.sideWhite === stepMove.isWhite) {
+            pendingMoveReview = {
+              afterPlace: b.place,
+              move: { from: stepMove.from, to: stepMove.to, promo: stepMove.promo },
+              playerWhite,
+              bestMove: previousAnalysis.bestMove,
+              bestWinPct: previousAnalysis.bestWinPct,
+              secondBestWinPct: previousAnalysis.secondBestWinPct
+            };
+            lastMoveReview = { status: "pending", move: pendingMoveReview.move, playerWhite };
+          } else {
+            pendingMoveReview = null;
+            lastMoveReview = {
+              status: "unavailable",
+              move: { from: stepMove.from, to: stepMove.to },
+              playerWhite
+            };
+          }
+        } else if (pendingMoveReview && pendingMoveReview.afterPlace === previousPlace) {
+          lastMoveReview = {
+            status: "unavailable",
+            move: pendingMoveReview.move,
+            playerWhite: pendingMoveReview.playerWhite
+          };
+          pendingMoveReview = null;
+        }
       } else if (b.count < boardState.count) {
+        openingBookHistoryValid = false;
         return;
+      } else {
+        openingBookHistoryValid = false;
+        moveAnalysis = null;
       }
     }
     const g = b.g, c = boardState.castle;
@@ -2791,7 +3624,7 @@
     const cellW = br.width / 8;
     const white = isWhite(board);
     const out = [];
-    rootNode.querySelectorAll(".highlight").forEach(h => {
+    rootNode.querySelectorAll(".highlight, square.last-move, .last-move").forEach(h => {
       const cls = String(h.className && h.className.baseVal !== undefined ? h.className.baseVal : h.className);
       if (/check|danger|threat|hint|premove|select|legal/i.test(cls)) return;
       const bg = window.getComputedStyle(h).backgroundColor || "";
@@ -2853,6 +3686,21 @@
   }
 
   function moveListTurn() {
+    if (/lichess\.org$/i.test(location.hostname)) {
+      const lichessMoves = [...document.querySelectorAll(
+        "move[ply], .moves move[ply], .tview2 move[ply], l4x move[ply], [data-ply]"
+      )].filter(n => n.getBoundingClientRect().width > 0 || n.textContent);
+      if (lichessMoves.length) {
+        let latest = lichessMoves[0];
+        lichessMoves.forEach(n => {
+          const ply = +(n.getAttribute("ply") || n.getAttribute("data-ply") || 0);
+          const latestPly = +(latest.getAttribute("ply") || latest.getAttribute("data-ply") || 0);
+          if (ply > latestPly) latest = n;
+        });
+        const ply = +(latest.getAttribute("ply") || latest.getAttribute("data-ply") || 0);
+        if (ply > 0) return ply % 2 === 0;
+      }
+    }
     const els = [...document.querySelectorAll("wc-simple-move-list, wc-move-list, wc-horizontal-move-list, wc-vertical-move-list, [class*='move-list']")];
     const el = els.find(e => e.getBoundingClientRect().width > 0);
     if (!el) return null;
@@ -3111,14 +3959,19 @@
       lastKey = "";
       bestMoves = [];
       threat = null;
+      moveAnalysis = null;
+      pendingMoveReview = null;
+      lastMoveReview = null;
       turnOverride = null;
+      openingBookHistoryValid = false;
       boardState = { castle: { K: 1, Q: 1, k: 1, q: 1 }, prev: null, prevGrid: null, moveHistory: [], lastMove: null, count: 0, pawns: "", half: 0 };
       if (sf && ready) sf.postMessage("ucinewgame");
       attachObserver(board);
     }
     const b = readBoard(board);
     if (b.count < 2) return setStatus(T().stWaitGame);
-    observe(b);
+    const playerWhite = isWhite(board);
+    observe(b, playerWhite);
     if (!cfg.enabled) {
       coachFloat.style.display = "none";
       return setStatus(T().stOff);
@@ -3128,11 +3981,11 @@
       if (force || job.ctx.place !== b.place) stopJob();
       else return;
     }
-    const playerWhite = isWhite(board);
     const turn = getTurnState(board, b, playerWhite);
     lastTurnTag = `${turn.turnWhite ? "Trắng" : "Đen"} đi [${turn.source}]`;
     const analyzeMySideOnly = turn.isMyTurn || force;
     const analyzeBothSides = !!cfg.alwaysAnalyze && !turn.isMyTurn && !force;
+    const useOpeningBook = cfg.useBook && cfg.searchMode !== "depth";
     const sideToMoveWhite = analyzeMySideOnly ? playerWhite : turn.turnWhite;
     const bridgeFen = getBridgeFenParts(board);
     const bridgeMatch = bridgeFen && bridgeFen.place === b.place && bridgeFen.turn === sideToMoveWhite;
@@ -3146,11 +3999,18 @@
     lastKey = key;
 
     if (!analyzeMySideOnly && !analyzeBothSides) {
-      const oppBookKey = `${b.place} ${sideToMoveWhite ? "w" : "b"} ${cs}`;
-      const oppBookEntry = OPENING_BOOK[oppBookKey];
-      if (cfg.useBook && oppBookEntry) {
+      const oppBookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite);
+      if (useOpeningBook && oppBookEntry) {
         const rawOppList = Array.isArray(oppBookEntry) ? oppBookEntry : (oppBookEntry.moves || []);
         const oppPreds = sanitizeMoves(rawOppList, sideToMoveWhite);
+        if (pendingMoveReview && pendingMoveReview.afterPlace === b.place) {
+          lastMoveReview = {
+            status: "unavailable",
+            move: pendingMoveReview.move,
+            playerWhite: pendingMoveReview.playerWhite
+          };
+          pendingMoveReview = null;
+        }
         bestMoves = [];
         threat = (oppPreds[0] && cfg.showThreat)
           ? { from: oppPreds[0].from, to: oppPreds[0].to, scoreText: oppPreds[0].scoreText, openingName: oppPreds[0].openingName }
@@ -3173,10 +4033,8 @@
       return;
     }
 
-    const eloP = getEloParams();
-    const bookKey = `${b.place} ${sideToMoveWhite ? "w" : "b"} ${cs}`;
-    const bookEntry = OPENING_BOOK[bookKey];
-    if (!force && eloP.allowBook && bookEntry) {
+    const bookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite);
+    if (useOpeningBook && bookEntry) {
       const rawBookList = Array.isArray(bookEntry) ? bookEntry : (bookEntry.moves || []);
       const posOpName = bookEntry.posName ? (cfg.lang === "en" ? bookEntry.posName.en : bookEntry.posName.vi) : "";
       const enrichedList = rawBookList.map(item => ({ ...item, posOpeningName: posOpName }));
