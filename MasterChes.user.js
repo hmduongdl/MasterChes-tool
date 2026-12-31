@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.5
+// @version      2.6
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -34,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.5";
+    : "2.6";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -4316,7 +4316,6 @@
       return;
     }
     const white = isWhite(board), r = board.getBoundingClientRect(), s = r.width / 8;
-    const bookLabelOffset = showBookLabel && r.top > 30 ? 26 : 0;
     const fadeFactor = (cfg.arrowFadeHover && boardHovered) ? 0.40 : 1.0;
     const allowRings = !!cfg.targetHighlight;
     const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${openingBookLabels.join("|")}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}`).join(",");
@@ -4329,10 +4328,10 @@
     }
     svgEl.style.opacity = String(fadeFactor);
     svgEl.setAttribute("width", r.width);
-    svgEl.setAttribute("height", r.height + bookLabelOffset);
-    svgEl.setAttribute("viewBox", `0 ${bookLabelOffset ? -bookLabelOffset : 0} ${r.width} ${r.height + bookLabelOffset}`);
+    svgEl.setAttribute("height", r.height);
+    svgEl.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`);
     svgEl.style.left = r.left + "px";
-    svgEl.style.top = (r.top - bookLabelOffset) + "px";
+    svgEl.style.top = r.top + "px";
     svgEl.innerHTML = "";
 
     const center = (q) => {
@@ -4432,7 +4431,7 @@
       const badgeWidth = Math.min(r.width - 12, Math.max(120, labelText.length * fontSize * 0.55 + 18));
       const badgeHeight = Math.max(19, fontSize * 1.8);
       const badgeX = (r.width - badgeWidth) / 2;
-      const badgeY = bookLabelOffset ? -bookLabelOffset + 3 : 3;
+      const badgeY = 3;
       const badge = document.createElementNS(SVG_NS, "g");
       badge.setAttribute("opacity", "0.94");
       const rect = document.createElementNS(SVG_NS, "rect");
