@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.6
+// @version      2.7
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -34,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.6";
+    : "2.7";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -301,12 +301,22 @@
   }
 
   function getOpeningPhaseLabel(label, plyCount = openingBookActive ? openingBookPlyCount : boardState.moveHistory.length) {
-    const name = String(label || "").trim();
+    const name = String(label || "").replace(/\s+/g, " ").trim();
+    if (!name) return "";
     const separator = name.indexOf(":");
     if (separator < 0) return name;
     const opening = name.slice(0, separator).trim();
     const variation = name.slice(separator + 1).trim();
-    return plyCount >= 6 && variation ? variation : opening;
+    return plyCount >= 6 && variation ? variation : (opening || variation);
+  }
+
+  function getCompactOpeningLabel(move, plyCount = openingBookActive ? openingBookPlyCount : boardState.moveHistory.length) {
+    const raw = getOpeningLabel(move) || move?.openingName || "";
+    let label = getOpeningPhaseLabel(raw, plyCount);
+    label = label.replace(/^(?:Khai cuộc|Phòng thủ|Opening|Defense)\s+/i, "");
+    label = label.replace(/\s*\([^)]{10,}\)\s*$/, "").replace(/\s+/g, " ").trim();
+    if (label.length > 23) label = label.slice(0, 21).trimEnd() + "…";
+    return label;
   }
 
   function getOpeningPhaseNames(moves, plyCount = openingBookActive ? openingBookPlyCount : boardState.moveHistory.length) {
@@ -3041,7 +3051,7 @@
       "function own(p,w){return p?(w?(p===p.toUpperCase()):(p===p.toLowerCase())):false;}",
       "var dr=[[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]], kn=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];",
       "function mirrorMove(u){return u[0]+(9-(+u[1]))+u[2]+(9-(+u[3]))+u.slice(4)}",
-      "function parse(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),g=[],r,c,i,ch,z;for(r=0;r<8;r++){var row=[];for(i=0;i<rows[r].length;i++){ch=rows[r][i];if(ch>='1'&&ch<='8'){z=+ch;while(z--)row.push('')}else row.push(ch)}g.push(row)}var cs=p[2]||'-',ep=p[3]&&p[3]!=='-'?{r:8-(+p[3][1]),c:files.indexOf(p[3][0])}:null;return{g:g,wtm:p[1]!=='b',cast:{K:cs.indexOf('K')>=0,Q:cs.indexOf('Q')>=0,k:cs.indexOf('k')>=0,q:cs.indexOf('q')>=0},ep:ep}}",
+      "function parse(fen){var p=fen.split(/\s+/),rows=p[0].split('/'),g=[],r,c,i,ch,z;for(r=0;r<8;r++){var row=[];for(i=0;i<rows[r].length;i++){ch=rows[r][i];if(ch>='1'&&ch<='8'){z=+ch;while(z--)row.push('')}else row.push(ch)}g.push(row)}var cs=p[2]||'-',ep=p[3]&&p[3]!=='-'?{r:8-(+p[3][1]),c:files.indexOf(p[3][0])}:null;return{g:g,wtm:p[1]!=='b',cast:{K:cs.indexOf('K')>=0,Q:cs.indexOf('Q')>=0,k:cs.indexOf('k')>=0,q:cs.indexOf('q')>=0},ep:ep}}",
       "function clone(g){return g.map(function(row){return row.slice()})}",
       "function att(g,r,c,byW){var pr=byW?1:-1,p=byW?'P':'p',n=byW?'N':'n',b=byW?'B':'b',rk=byW?'R':'r',q=byW?'Q':'q',k=byW?'K':'k',i,rr,cc,x;if(r+pr>=0&&r+pr<8){if(c>0&&g[r+pr][c-1]===p)return true;if(c<7&&g[r+pr][c+1]===p)return true}for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr>=0&&rr<8&&cc>=0&&cc<8&&g[rr][cc]===n)return true}for(i=0;i<8;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(i<4?(x===rk||x===q):(x===b||x===q))return true;if(x===k)return true;break}rr+=dr[i][0];cc+=dr[i][1]}}return false}",
       "function inCheck(g,w){for(var r=0;r<8;r++)for(var c=0;c<8;c++)if(g[r][c]===(w?'K':'k'))return att(g,r,c,!w);return false}",
@@ -3058,9 +3068,9 @@
       "  }",
       "  return out;",
       "}",
-      "function tokenize(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),b=p[1]==='b',t=new Float32Array(768),pm={p:0,n:1,b:2,r:3,q:4,k:5},r,c,i,ch,row,lp,isB,sq,idx;for(r=0;r<8;r++){c=0;row=rows[r];for(i=0;i<row.length;i++){ch=row[i];if(ch>='1'&&ch<='8'){c+=+ch}else{lp=ch.toLowerCase();isB=(ch===lp);sq=(b?r:(7-r))*8+c;idx=pm[lp]+((b?!isB:isB)?6:0);t[sq*12+idx]=1;c++}}}return t}",
+      "function tokenize(fen){var p=fen.split(/\s+/),rows=p[0].split('/'),b=p[1]==='b',t=new Float32Array(768),pm={p:0,n:1,b:2,r:3,q:4,k:5},r,c,i,ch,row,lp,isB,sq,idx;for(r=0;r<8;r++){c=0;row=rows[r];for(i=0;i<row.length;i++){ch=row[i];if(ch>='1'&&ch<='8'){c+=+ch}else{lp=ch.toLowerCase();isB=(ch===lp);sq=(b?r:(7-r))*8+c;idx=pm[lp]+((b?!isB:isB)?6:0);t[sq*12+idx]=1;c++}}}return t}",
       "var sessionP=null,fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',modelName='Maia-3',uciElo=1500,limit=false,multiPV=1,chain=Promise.resolve();",
-      "function handle(line){if(line&&typeof line==='object'&&line.type==='init'){modelName=line.name||'Maia-3';ort.env.wasm.numThreads=(self.crossOriginIsolated?Math.min(2,self.navigator.hardwareConcurrency||2):1);ort.env.wasm.wasmPaths={mjs:line.mjsUrl,wasm:line.wasmUrl};sessionP=ort.InferenceSession.create(new Uint8Array(line.modelBuf),{graphOptimizationLevel:'basic',executionProviders:['wasm']});return sessionP.then(function(){},function(e){throw e});}line=String(line||'').trim();if(line==='uci'){postMessage('id name '+modelName);postMessage('option name UCI_Elo type spin default 1500 min 600 max 2600');postMessage('option name UCI_LimitStrength type check default false');postMessage('option name MultiPV type spin default 1 min 1 max 20');postMessage('uciok');return}if(line==='isready'){return(sessionP||Promise.reject('no session')).then(function(){postMessage('readyok')})}var m=line.match(/^setoption name (.+?) value (.+)$/);if(m){if(m[1]==='UCI_Elo')uciElo=Math.max(600,Math.min(2600,+m[2]||1500));else if(m[1]==='UCI_LimitStrength')limit=m[2]==='true';else if(m[1]==='MultiPV')multiPV=Math.max(1,Math.min(20,+m[2]||1));return}if(line.indexOf('position fen ')===0){fen=line.slice(13).trim();return}if(line.indexOf('go ')===0||line==='go'){return(sessionP||Promise.reject('no session')).then(function(sess){var lm=legal(fen);if(!lm.length){postMessage('bestmove (none)');return}var turnB=fen.split(/\\s+/)[1]==='b',elo=limit?uciElo:2600,feeds={tokens:new ort.Tensor('float32',tokenize(fen),[1,64,12]),elo_self:new ort.Tensor('float32',new Float32Array([elo]),[1]),elo_oppo:new ort.Tensor('float32',new Float32Array([elo]),[1])};return sess.run(feeds).then(function(out){var lv=out.logits_value.data,mx=Math.max(lv[0],lv[1],lv[2]),a=Math.exp(lv[0]-mx),b=Math.exp(lv[1]-mx),c=Math.exp(lv[2]-mx),wp=(c+.5*b)/(a+b+c),cp=Math.round(400*Math.log10(Math.max(.0001,wp)/Math.max(.0001,1-wp))),lmv=out.logits_move.data,scored=[];for(var i=0;i<lm.length;i++){var u=lm[i],k=turnB?mirrorMove(u):u,idx=moveIndex[k];scored.push({uci:u,logit:idx!==undefined?lmv[idx]:-1e9})}scored.sort(function(x,y){return y.logit-x.logit});var top=scored[0].logit,n=Math.min(multiPV,scored.length);for(i=0;i<n;i++){var mvCp=i===0?cp:cp-Math.round(Math.max(0,top-scored[i].logit)*30);postMessage('info depth 1 multipv '+(i+1)+' score cp '+mvCp+' pv '+scored[i].uci)}postMessage('bestmove '+scored[0].uci)})})}}",
+      "function handle(line){if(line&&typeof line==='object'&&line.type==='init'){modelName=line.name||'Maia-3';ort.env.wasm.numThreads=(self.crossOriginIsolated?Math.min(2,self.navigator.hardwareConcurrency||2):1);ort.env.wasm.wasmPaths={mjs:line.mjsUrl,wasm:line.wasmUrl};sessionP=ort.InferenceSession.create(new Uint8Array(line.modelBuf),{graphOptimizationLevel:'basic',executionProviders:['wasm']});return sessionP.then(function(){},function(e){throw e});}line=String(line||'').trim();if(line==='uci'){postMessage('id name '+modelName);postMessage('option name UCI_Elo type spin default 1500 min 600 max 2600');postMessage('option name UCI_LimitStrength type check default false');postMessage('option name MultiPV type spin default 1 min 1 max 20');postMessage('uciok');return}if(line==='isready'){return(sessionP||Promise.reject('no session')).then(function(){postMessage('readyok')})}var m=line.match(/^setoption name (.+?) value (.+)$/);if(m){if(m[1]==='UCI_Elo')uciElo=Math.max(600,Math.min(2600,+m[2]||1500));else if(m[1]==='UCI_LimitStrength')limit=m[2]==='true';else if(m[1]==='MultiPV')multiPV=Math.max(1,Math.min(20,+m[2]||1));return}if(line.indexOf('position fen ')===0){fen=line.slice(13).trim();return}if(line.indexOf('go ')===0||line==='go'){return(sessionP||Promise.reject('no session')).then(function(sess){var lm=legal(fen);if(!lm.length){postMessage('bestmove (none)');return}var turnB=fen.split(/\s+/)[1]==='b',elo=limit?uciElo:2600,feeds={tokens:new ort.Tensor('float32',tokenize(fen),[1,64,12]),elo_self:new ort.Tensor('float32',new Float32Array([elo]),[1]),elo_oppo:new ort.Tensor('float32',new Float32Array([elo]),[1])};return sess.run(feeds).then(function(out){var lv=out.logits_value.data,mx=Math.max(lv[0],lv[1],lv[2]),a=Math.exp(lv[0]-mx),b=Math.exp(lv[1]-mx),c=Math.exp(lv[2]-mx),wp=(c+.5*b)/(a+b+c),cp=Math.round(400*Math.log10(Math.max(.0001,wp)/Math.max(.0001,1-wp))),lmv=out.logits_move.data,scored=[];for(var i=0;i<lm.length;i++){var u=lm[i],k=turnB?mirrorMove(u):u,idx=moveIndex[k];scored.push({uci:u,logit:idx!==undefined?lmv[idx]:-1e9})}scored.sort(function(x,y){return y.logit-x.logit});var top=scored[0].logit,n=Math.min(multiPV,scored.length);for(i=0;i<n;i++){var mvCp=i===0?cp:cp-Math.round(Math.max(0,top-scored[i].logit)*30);postMessage('info depth 1 multipv '+(i+1)+' score cp '+mvCp+' pv '+scored[i].uci)}postMessage('bestmove '+scored[0].uci)})})}}",
       "self.onmessage=function(e){chain=chain.then(function(){return handle(e.data)}).catch(function(err){postMessage('info string Maia error: '+(err&&err.message||err))})};",
       "})();"
     ].join("\n");
@@ -4279,14 +4289,15 @@
   function draw() {
     const board = getBoard();
     const showB = board && cfg.enabled && cfg.showBest && bestMoves.length > 0;
-    const showBookLabel = board && cfg.enabled && openingBookActive && openingBookLabels.length > 0;
     const items = [];
     if (showB) {
       for (let idx = bestMoves.length - 1; idx >= 0; idx--) {
         items.push({
           m: bestMoves[idx],
           st: MOVE_STYLES[idx] || MOVE_STYLES[MOVE_STYLES.length - 1],
-          lbl: openingBookActive ? "" : `#${idx + 1} ${bestMoves[idx].scoreText}`,
+          lbl: openingBookActive
+            ? getCompactOpeningLabel(bestMoves[idx])
+            : `#${idx + 1} ${bestMoves[idx].scoreText}`,
           idx
         });
       }
@@ -4305,13 +4316,13 @@
         idx: 9
       });
     }
-    if (board && cfg.enabled && cfg.showThreat && threat) {
+    if (board && cfg.enabled && (cfg.showThreat || openingBookActive) && threat) {
       const tLbl = threat.openingName
-        ? (openingBookActive ? getOpeningPhaseLabel(threat.openingName) : threat.openingName)
+        ? (openingBookActive ? getCompactOpeningLabel({ openingName: threat.openingName }) : threat.openingName)
         : (threat.scoreText ? `${T().threatTag} (${threat.scoreText})` : T().threatTag);
       items.push({ m: threat, st: THREAT_STYLE, lbl: tLbl, idx: 9 });
     }
-    if (!items.length && !showBookLabel) {
+    if (!items.length) {
       if (svgEl) { svgEl.remove(); svgEl = null; lastSig = ""; }
       return;
     }
@@ -4371,6 +4382,7 @@
       computed[i].laneOffset = groupIndex * s * 0.16;
     }
 
+    const tagBoxes = [];
     computed.forEach(({ m, a, b, st, lbl, laneOffset }) => {
       const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
@@ -4393,71 +4405,80 @@
       tri.setAttribute("fill", st.col);
       g.appendChild(line);
       g.appendChild(tri);
-      if (cfg.showScoreTag && lbl) {
-        const isOpeningTag = !!(m && m.openingName);
-        const sideSign = laneOffset < 0 ? -1 : 1;
-        const tx = bxEnd + px * (s * 0.22 * sideSign) - ux * (s * 0.14);
-        const ty = byEnd + py * (s * 0.22 * sideSign) - uy * (s * 0.14);
-        const fontSize = isOpeningTag ? s * 0.115 : s * 0.13;
-        const charFactor = isOpeningTag ? 0.068 : 0.105;
-        const bw = Math.max(s * 0.40, lbl.length * s * charFactor + s * 0.16);
-        const bh = isOpeningTag ? s * 0.22 : s * 0.21;
+      if ((cfg.showScoreTag || openingBookActive) && lbl) {
+        const isOpeningTag = openingBookActive;
+        const fontSize = isOpeningTag ? Math.max(8, Math.min(11, s * 0.105)) : s * 0.13;
+        const maxWidth = isOpeningTag ? s * 2.05 : s * 1.65;
+        const displayLabel = String(lbl).length > (isOpeningTag ? 23 : 16)
+          ? String(lbl).slice(0, isOpeningTag ? 21 : 14) + "…"
+          : String(lbl);
+        const bw = Math.min(maxWidth, Math.max(s * 0.48, displayLabel.length * fontSize * (isOpeningTag ? 0.57 : 0.62) + s * 0.18));
+        const bh = isOpeningTag ? Math.max(17, fontSize * 1.75) : s * 0.21;
+        const baseX = bxEnd - ux * (s * 0.12);
+        const baseY = byEnd - uy * (s * 0.12);
+        const candidates = [
+          [px * s * 0.42, py * s * 0.42], [-px * s * 0.42, -py * s * 0.42],
+          [-ux * s * 0.58, -uy * s * 0.58], [ux * s * 0.48, uy * s * 0.48],
+          [px * s * 0.78 - ux * s * 0.30, py * s * 0.78 - uy * s * 0.30],
+          [-px * s * 0.78 - ux * s * 0.30, -py * s * 0.78 - uy * s * 0.30],
+          [0, -s * 0.72], [0, s * 0.72]
+        ];
+        let chosen = null;
+        for (const [ox, oy] of candidates) {
+          const txTry = Math.max(bw / 2 + 3, Math.min(r.width - bw / 2 - 3, baseX + ox));
+          const tyTry = Math.max(bh / 2 + 3, Math.min(r.height - bh / 2 - 3, baseY + oy));
+          const box = { x: txTry - bw / 2 - 3, y: tyTry - bh / 2 - 3, w: bw + 6, h: bh + 6 };
+          const overlaps = tagBoxes.some((other) =>
+            box.x < other.x + other.w && box.x + box.w > other.x &&
+            box.y < other.y + other.h && box.y + box.h > other.y
+          );
+          if (!overlaps) { chosen = { tx: txTry, ty: tyTry, box }; break; }
+        }
+        if (!chosen) {
+          // Last-resort board grid placement guarantees distinct badge rectangles
+          // even when several opening arrows converge on the same square.
+          const stepX = bw + 10;
+          const stepY = bh + 10;
+          for (let gy = bh / 2 + 5; gy <= r.height - bh / 2 - 5 && !chosen; gy += stepY) {
+            for (let gx = bw / 2 + 5; gx <= r.width - bw / 2 - 5 && !chosen; gx += stepX) {
+              const box = { x: gx - bw / 2 - 3, y: gy - bh / 2 - 3, w: bw + 6, h: bh + 6 };
+              const overlaps = tagBoxes.some((other) =>
+                box.x < other.x + other.w && box.x + box.w > other.x &&
+                box.y < other.y + other.h && box.y + box.h > other.y
+              );
+              if (!overlaps) chosen = { tx: gx, ty: gy, box };
+            }
+          }
+        }
+        if (!chosen) {
+          const txTry = Math.max(bw / 2 + 3, Math.min(r.width - bw / 2 - 3, baseX));
+          const tyTry = Math.max(bh / 2 + 3, Math.min(r.height - bh / 2 - 3, baseY));
+          chosen = { tx: txTry, ty: tyTry, box: { x: txTry - bw / 2 - 3, y: tyTry - bh / 2 - 3, w: bw + 6, h: bh + 6 } };
+        }
+        tagBoxes.push(chosen.box);
+        const tx = chosen.tx, ty = chosen.ty;
         const rect = document.createElementNS(SVG_NS, "rect");
         rect.setAttribute("x", tx - bw / 2); rect.setAttribute("y", ty - bh / 2);
         rect.setAttribute("width", bw); rect.setAttribute("height", bh); rect.setAttribute("rx", bh / 2);
-        rect.setAttribute("fill", "#2A1A10");
+        rect.setAttribute("fill", "#24170F");
         rect.setAttribute("stroke", st.dashed ? "#A63A3A" : (isOpeningTag ? "#E8C979" : "#B08D4A"));
-        rect.setAttribute("stroke-width", "1.4");
+        rect.setAttribute("stroke-width", "1.25");
         const text = document.createElementNS(SVG_NS, "text");
         text.setAttribute("x", tx); text.setAttribute("y", ty + bh * 0.15);
-        text.setAttribute("fill", isOpeningTag ? "#E8C979" : "#F3E6C8");
+        text.setAttribute("fill", isOpeningTag ? "#F4D98B" : "#F3E6C8");
         text.setAttribute("font-size", fontSize + "px");
         text.setAttribute("font-family", isOpeningTag ? "system-ui,-apple-system,sans-serif" : "ui-monospace,monospace");
-        text.setAttribute("font-weight", "600");
+        text.setAttribute("font-weight", "650");
         text.setAttribute("text-anchor", "middle");
-        text.textContent = lbl;
+        text.setAttribute("textLength", String(Math.max(12, bw - 10)));
+        text.setAttribute("lengthAdjust", "spacingAndGlyphs");
+        text.textContent = displayLabel;
         g.appendChild(rect);
         g.appendChild(text);
       }
       svgEl.appendChild(g);
     });
-    if (showBookLabel) {
-      const labelText = openingBookLabels.map((name) => name
-        .replace(/\bVariation\b/g, "Var.")
-        .replace(/\bDefense\b/g, "Def.")
-        .replace(/\bOpening\b/g, "Op.")
-      ).join(" · ");
-      const fontSize = Math.max(8, Math.min(11, s * 0.12));
-      const badgeWidth = Math.min(r.width - 12, Math.max(120, labelText.length * fontSize * 0.55 + 18));
-      const badgeHeight = Math.max(19, fontSize * 1.8);
-      const badgeX = (r.width - badgeWidth) / 2;
-      const badgeY = 3;
-      const badge = document.createElementNS(SVG_NS, "g");
-      badge.setAttribute("opacity", "0.94");
-      const rect = document.createElementNS(SVG_NS, "rect");
-      rect.setAttribute("x", badgeX);
-      rect.setAttribute("y", badgeY);
-      rect.setAttribute("width", badgeWidth);
-      rect.setAttribute("height", badgeHeight);
-      rect.setAttribute("rx", badgeHeight / 2);
-      rect.setAttribute("fill", "#2A1A10");
-      rect.setAttribute("stroke", "#E8C979");
-      rect.setAttribute("stroke-width", "1");
-      const text = document.createElementNS(SVG_NS, "text");
-      text.setAttribute("x", r.width / 2);
-      text.setAttribute("y", badgeY + badgeHeight * 0.65);
-      text.setAttribute("fill", "#F3E6C8");
-      text.setAttribute("font-size", `${fontSize}px`);
-      text.setAttribute("font-family", "system-ui,-apple-system,sans-serif");
-      text.setAttribute("font-weight", "700");
-      text.setAttribute("text-anchor", "middle");
-      text.setAttribute("textLength", String(Math.max(20, badgeWidth - 16)));
-      text.setAttribute("lengthAdjust", "spacingAndGlyphs");
-      text.textContent = labelText;
-      badge.appendChild(rect);
-      badge.appendChild(text);
-      svgEl.appendChild(badge);
-    }
+
   }
 
   let tickTimer = null;
@@ -4537,7 +4558,7 @@
     if (!force && key === lastKey) return;
     lastKey = key;
 
-    if (useOpeningBook && b.place === START_FEN && boardState.moveHistory.length === 0 && turn.turnWhite) {
+    if (useOpeningBook && playerWhite && b.place === START_FEN && boardState.moveHistory.length === 0 && turn.turnWhite) {
       setOpeningBookActive(true);
       bestMoves = [];
       threat = null;
@@ -4573,12 +4594,12 @@
           pendingMoveReview = null;
         }
         bestMoves = [];
-        threat = (oppPreds[0] && cfg.showThreat)
+        threat = oppPreds[0]
           ? { from: oppPreds[0].from, to: oppPreds[0].to, scoreText: oppPreds[0].scoreText, openingName: oppPreds[0].openingName }
           : null;
         const isVi = cfg.lang !== "en";
         const isVariation = openingBookPlyCount >= 6;
-        const openingNames = getOpeningPhaseNames(oppPreds);
+        const openingNames = [...new Set(oppPreds.map((move) => getCompactOpeningLabel(move)).filter(Boolean))].slice(0, 3);
         openingBookLabels = openingNames;
         draw();
         updateCoachCard(b.g, null, playerWhite, true, oppPreds);
@@ -4608,7 +4629,7 @@
       const bookMoves = sanitizeMoves(enrichedList, sideToMoveWhite);
       const isVi = cfg.lang !== "en";
       const isVariation = openingBookPlyCount >= 6;
-      const openingNames = getOpeningPhaseNames(bookMoves);
+      const openingNames = [...new Set(bookMoves.map((move) => getCompactOpeningLabel(move)).filter(Boolean))].slice(0, 3);
       openingBookLabels = openingNames;
       const bookStatus = `${isVi
         ? (isVariation ? "Biến khai cuộc: " : "Khai cuộc: ")
