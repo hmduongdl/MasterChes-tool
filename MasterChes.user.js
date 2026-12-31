@@ -2406,6 +2406,10 @@
       GM_xmlhttpRequest({
         method: "GET",
         url: `${UPDATE_URL}?_=${Date.now()}`,
+        headers: {
+          "Cache-Control": "no-cache",
+          "Pragma": "no-cache"
+        },
         timeout: 15000,
         onload: (response) => {
           if (response.status < 200 || response.status >= 300) {
