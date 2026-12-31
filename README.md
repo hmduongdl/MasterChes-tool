@@ -18,6 +18,7 @@
 - **Calibrated Engine Strength (600 – 2800 ELO):** Practice against realistic skill levels from *Novice* to *Grandmaster* using nonlinear Stockfish `Skill Level`, `UCI_LimitStrength`, and depth calibration.
 - **Tempo Presets & Multi-Line Suggestions:** Switch instantly between **Bullet**, **Blitz**, and **Rapid** presets, and inspect up to **5 candidate moves** with win-probability labels and a live White/Black balance bar.
 - **Threat Awareness & Visual Rings:** Highlights opponent tactical threats and target squares to help learners spot danger before blundering.
+- **GitHub Update Checker:** Check for newer versions from the control panel and open the latest script to install an update.
 
 ---
 

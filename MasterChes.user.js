@@ -1,22 +1,27 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      1.0.9
+// @version      1.11
 // @description  Chess study and tactical analysis with Stockfish NNUE, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        *://*.chess.com/*
+// @updateURL    https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
+// @downloadURL  https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @run-at       document-end
 // @grant        GM_xmlhttpRequest
 // @connect      cdnjs.cloudflare.com
 // @connect      cdn.jsdelivr.net
 // @connect      unpkg.com
 // @connect      github.com
+// @connect      raw.githubusercontent.com
 // @connect      *
 // ==/UserScript==
 
 (function () {
   "use strict";
 
+  const SCRIPT_VERSION = "1.10";
+  const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
       label: "Stockfish 19 NNUE Lite",
@@ -52,7 +57,7 @@
   const uid = () => "_" + Math.random().toString(36).substring(2, 9);
   const CLS = {
     root: uid(), fab: uid(), panel: uid(), head: uid(), x: uid(),
-    statusBox: uid(),
+    statusBox: uid(), updateStatus: uid(),
     balWrap: uid(), balLabels: uid(), balTrack: uid(), balWhite: uid(),
     divider: uid(), sec: uid(), secHead: uid(), secTitle: uid(), secBody: uid(), chev: uid(), collapsed: uid(),
     scrollBody: uid(),
@@ -358,6 +363,13 @@
       btnReanalyze: "Phân tích lại",
       btnReset: "Reset nhanh",
       btnSwapTurn: "Đảo lượt",
+      btnCheckUpdates: "Kiểm tra cập nhật",
+      btnInstallUpdate: (version) => `Cài đặt bản ${version}`,
+      updateInitial: "Kiểm tra phiên bản mới từ GitHub",
+      updateChecking: "Đang kiểm tra phiên bản mới...",
+      updateCurrent: (version) => `Bạn đang dùng phiên bản mới nhất (${version}).`,
+      updateAvailable: (version) => `Đã có phiên bản mới ${version} (hiện tại: ${SCRIPT_VERSION}).`,
+      updateError: "Không thể kiểm tra cập nhật. Vui lòng thử lại.",
       whitePct: (p) => `Trắng ${p}%`,
       blackPct: (p) => `Đen ${p}%`,
       whiteBetter: "Trắng ưu thế",
@@ -424,6 +436,13 @@
       btnReanalyze: "Re-analyze",
       btnReset: "Fast Reset",
       btnSwapTurn: "Swap Turn",
+      btnCheckUpdates: "Check for updates",
+      btnInstallUpdate: (version) => `Install version ${version}`,
+      updateInitial: "Check for the latest version on GitHub",
+      updateChecking: "Checking for updates...",
+      updateCurrent: (version) => `You are using the latest version (${version}).`,
+      updateAvailable: (version) => `Version ${version} is available (current: ${SCRIPT_VERSION}).`,
+      updateError: "Could not check for updates. Please try again.",
       whitePct: (p) => `White ${p}%`,
       blackPct: (p) => `Black ${p}%`,
       whiteBetter: "White is better",
@@ -983,6 +1002,7 @@
     .${CLS.chip}.on{background:#D4A94F;border-color:#E8C979;color:#1F130B;font-weight:700;}
 
     .${CLS.footer3}{display:grid;grid-template-columns:0.85fr 1.1fr 0.95fr 1fr;gap:5px;padding-top:2px;flex-shrink:0;}
+    .${CLS.updateStatus}{font-size:9.5px;color:#B9A27A;text-align:center;overflow-wrap:anywhere;}
     .${CLS.actBtn}{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:6px 5px;border-radius:7px;font:600 10.5px system-ui,sans-serif;cursor:pointer;transition:all .15s;white-space:nowrap;}
     .${CLS.actBtn}.powerOn{background:#3F8F5A;border:1px solid #5BB97A;color:#F3E6C8;}
     .${CLS.actBtn}.powerOn:hover{filter:brightness(1.08);}
@@ -1556,6 +1576,27 @@
   footer.appendChild(resetBtn);
   panel.appendChild(footer);
 
+  let updateCheckInProgress = false;
+  let updateCheckComplete = false;
+  let updateCheckFailed = false;
+  let updateAvailableVersion = null;
+  const updateStatus = el("div", CLS.updateStatus, T().updateInitial);
+  const updateBtn = el("button", `${CLS.actBtn} woodReset`, `↻ ${T().btnCheckUpdates}`);
+  updateBtn.type = "button";
+  updateBtn.style.width = "100%";
+  updateBtn.onclick = () => {
+    if (updateAvailableVersion) {
+      window.open(UPDATE_URL, "_blank", "noopener");
+      return;
+    }
+    checkForUpdates();
+  };
+  const updateBox = el("div");
+  updateBox.style.cssText = "display:flex;flex-direction:column;gap:4px;padding-top:2px;flex-shrink:0;";
+  updateBox.appendChild(updateStatus);
+  updateBox.appendChild(updateBtn);
+  panel.appendChild(updateBox);
+
   shadow.appendChild(root);
   shadow.appendChild(panel);
 
@@ -1739,6 +1780,16 @@
     recalcBtn.textContent = `↻ ${T().btnReanalyze}`;
     swapTurnBtn.textContent = `⇄ ${T().btnSwapTurn}`;
     resetBtn.textContent = `⚡ ${T().btnReset}`;
+    updateBtn.disabled = updateCheckInProgress;
+    updateBtn.textContent = updateAvailableVersion
+      ? `↓ ${T().btnInstallUpdate(updateAvailableVersion)}`
+      : `↻ ${updateCheckInProgress ? T().updateChecking : T().btnCheckUpdates}`;
+    updateStatus.textContent = updateAvailableVersion
+      ? T().updateAvailable(updateAvailableVersion)
+      : updateCheckInProgress ? T().updateChecking
+        : updateCheckFailed ? T().updateError
+          : updateCheckComplete ? T().updateCurrent(SCRIPT_VERSION)
+            : T().updateInitial;
     fab.classList.toggle("off", !cfg.enabled);
 
     balWrap.style.display = cfg.showBalance ? "flex" : "none";
@@ -1748,6 +1799,63 @@
     syncFns.forEach(fn => fn());
   }
   syncUI();
+
+  function checkForUpdates() {
+    if (updateCheckInProgress) return;
+    if (typeof GM_xmlhttpRequest !== "function") {
+      updateCheckFailed = true;
+      syncUI();
+      return;
+    }
+    updateCheckInProgress = true;
+    updateCheckFailed = false;
+    updateCheckComplete = false;
+    updateAvailableVersion = null;
+    syncUI();
+
+    const finishCheck = (version) => {
+      updateCheckInProgress = false;
+      updateCheckComplete = version !== null;
+      updateCheckFailed = version === null;
+      if (version && compareVersions(version, SCRIPT_VERSION) > 0) {
+        updateAvailableVersion = version;
+      }
+      syncUI();
+    };
+    try {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url: `${UPDATE_URL}?_=${Date.now()}`,
+        timeout: 15000,
+        onload: (response) => {
+          if (response.status < 200 || response.status >= 300) {
+            finishCheck(null);
+            return;
+          }
+          const match = String(response.responseText || "").match(/^\s*\/\/\s*@version\s+([0-9]+(?:\.[0-9]+)*)\s*$/m);
+          finishCheck(match ? match[1] : null);
+        },
+        onerror: () => finishCheck(null),
+        ontimeout: () => finishCheck(null),
+        onabort: () => finishCheck(null)
+      });
+    } catch (_) {
+      finishCheck(null);
+    }
+  }
+
+  function compareVersions(left, right) {
+    const leftParts = left.split(".");
+    const rightParts = right.split(".");
+    const length = Math.max(leftParts.length, rightParts.length);
+    for (let i = 0; i < length; i++) {
+      const leftPart = (leftParts[i] || "0").replace(/^0+(?=\d)/, "");
+      const rightPart = (rightParts[i] || "0").replace(/^0+(?=\d)/, "");
+      if (leftPart.length !== rightPart.length) return leftPart.length > rightPart.length ? 1 : -1;
+      if (leftPart !== rightPart) return leftPart > rightPart ? 1 : -1;
+    }
+    return 0;
+  }
 
   let lastTurnTag = "";
   function setStatus(text) { const t = text + (lastTurnTag ? ` · ${lastTurnTag}` : ""); if (statusBox.textContent !== t) statusBox.textContent = t; }
