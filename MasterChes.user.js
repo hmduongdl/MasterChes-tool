@@ -20,7 +20,9 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.10";
+  const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
+    ? GM_info.script.version
+    : "1.11";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
