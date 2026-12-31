@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.1
+// @version      2.2
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -20,8 +20,13 @@
 // @connect      unpkg.com
 // @connect      github.com
 // @connect      raw.githubusercontent.com
+// @connect      release-assets.githubusercontent.com
+// @connect      objects.githubusercontent.com
 // @connect      huggingface.co
-// @connect      *
+// @connect      hf.co
+// @connect      us.aws.cdn.hf.co
+// @connect      cdn-lfs.huggingface.co
+// @connect      cas-bridge.xethub.hf.co
 // ==/UserScript==
 
 (function () {
@@ -29,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.1";
+    : "2.2";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -300,6 +305,15 @@
   let openingBookTree = null;
   let openingBookState = "loading";
   let openingBookHistoryValid = false;
+  let openingBookActive = false;
+  let balanceBarReady = true;
+
+  function setOpeningBookActive(active) {
+    if (openingBookActive === active) return;
+    openingBookActive = active;
+    balanceBarReady = false;
+    balWrap.style.display = "none";
+  }
 
   function createOpeningPosition() {
     return {
@@ -635,7 +649,7 @@
     searchMode: "time",
     uciOptions: {},
     think: 1500,
-    maxDepth: 20,
+    maxDepth: 15,
     multiPV: 2,
     maxMoves: 5,
     hashMb: 128,
@@ -671,7 +685,7 @@
   cfg.targetElo = Math.max(600, Math.min(2800, Number(cfg.targetElo) || 1500));
   cfg.engineId = ENGINES[cfg.engineId] ? cfg.engineId : "sf19";
   cfg.searchMode = cfg.searchMode === "depth" ? "depth" : "time";
-  cfg.maxDepth = Math.max(1, Math.min(40, Number(cfg.maxDepth) || 20));
+  cfg.maxDepth = Math.max(1, Math.min(40, Number(cfg.maxDepth) || 15));
   cfg.think = Math.max(150, Math.min(30000, Number(cfg.think) || 1500));
   cfg.multiPV = Math.max(1, Math.min(10, Number(cfg.multiPV) || 2));
   cfg.maxMoves = Math.max(1, Math.min(10, Number(cfg.maxMoves) || 5));
@@ -680,7 +694,7 @@
   if (!cfg.uciOptions || typeof cfg.uciOptions !== "object" || Array.isArray(cfg.uciOptions)) cfg.uciOptions = {};
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} };
 
-  let sf = null, sfBlobUrl = null, sfWasmBlobUrl = null, ready = false, job = null, jobAt = 0, cur = null;
+  let sf = null, sfBlobUrl = null, sfWasmBlobUrl = null, extraEngineBlobUrls = [], ready = false, job = null, jobAt = 0, cur = null;
   let engineOptions = Object.create(null);
   let engineLoadToken = 0, engineLoadTimer = 0;
   let appliedEngineResources = { hashMb: null, threads: null };
@@ -692,10 +706,6 @@
   let boardState = { castle: { K: 1, Q: 1, k: 1, q: 1 }, prev: null, count: 0, pawns: "", half: 0 };
   let turnOverride = null;
   let engineBusy = false, queuedRun = null;
-
-  const PageVisibility = {
-    isTabActive() { return document.visibilityState === "visible"; }
-  };
 
   const STRINGS = {
     vi: {
@@ -713,6 +723,11 @@
       offHelper: "Tắt (Stockfish tối đa)",
       togLimit: "Giới hạn ELO máy",
       targetElo: "ELO mục tiêu",
+      secEngineManager: "CÔNG CỤ & MÔ HÌNH NÂNG CAO",
+      downloadMaia5: "Tải Maia-3 5M",
+      downloadMaia23: "Tải Maia-3 23M",
+      maiaDownloaded: (variant) => `Maia-3 ${variant} · Đã tải`,
+      maiaDownloadHint: "Lần đầu dùng Maia/Hybrid sẽ hỏi xác nhận trước khi tải mô hình và ONNX Runtime.",
       secAnalysis: "TINH CHỈNH PHÂN TÍCH",
       maxTime: "Thời gian suy nghĩ",
       searchDepth: "Độ sâu tìm kiếm",
@@ -721,6 +736,16 @@
       hash: "Bộ nhớ Hash",
       threads: "Số luồng CPU",
       engine: "Engine phân tích",
+      maia5Label: "Maia-3 5M (nhẹ, phong cách con người)",
+      maia23Label: "Maia-3 23M (phong cách con người)",
+      hybridLabel: "Kết hợp - Stockfish + Maia",
+      maiaConfirm: (name, modelMb, runtimeMissing) => `Maia-3 ${name} cần tải mô hình khoảng ${modelMb} MB${runtimeMissing ? " và ONNX Runtime khoảng 11 MB" : ""} từ Hugging Face/CDN và lưu trong trình duyệt. Cho phép tải?`,
+      maiaDownloadCancelled: "Đã hủy tải mô hình Maia.",
+      maiaRuntimeLoading: (name) => `Đang tải/đọc ONNX Runtime cho ${name}...`,
+      maiaModelLoading: (name) => `Đang tải/đọc mô hình ${name}...`,
+      maiaDownloadReady: (name) => `${name} đã sẵn sàng trong bộ nhớ trình duyệt. Chọn engine ở danh sách để sử dụng.`,
+      maiaDownloadFailed: (name, error) => `Không tải được ${name}: ${error}`,
+      maiaEngineCancelled: "Đã hủy tải Maia; đang dùng Stockfish 19.",
       movesUnit: "nước",
       togBook: "Sách khai cuộc",
       togEarly: "Dừng sớm khi rõ",
@@ -770,7 +795,6 @@
       stFindBoard: "Đang tìm bàn cờ...",
       stWaitGame: "Đang chờ ván đấu bắt đầu...",
       stOff: "Đã tắt",
-      stTabPaused: "Tạm dừng (Tab ẩn)",
       stNoMove: "Không còn nước đi hợp lệ",
       stWaitBot: "Đang chờ Bot đi...",
       stWaitOpp: "Đang chờ đối thủ...",
@@ -793,6 +817,11 @@
       offHelper: "Off (Full Stockfish)",
       togLimit: "Limit engine ELO",
       targetElo: "Target ELO",
+      secEngineManager: "ADVANCED ENGINES & MODELS",
+      downloadMaia5: "Download Maia-3 5M",
+      downloadMaia23: "Download Maia-3 23M",
+      maiaDownloaded: (variant) => `Maia-3 ${variant} · Downloaded`,
+      maiaDownloadHint: "First use of Maia/Hybrid asks before downloading the model and ONNX Runtime.",
       secAnalysis: "ANALYSIS TUNING",
       maxTime: "Max thinking time",
       searchDepth: "Search depth",
@@ -801,6 +830,16 @@
       hash: "Hash memory",
       threads: "CPU threads",
       engine: "Analysis engine",
+      maia5Label: "Human-like MAIA (Lite) - Maia-3 5M",
+      maia23Label: "Human-like MAIA - Maia-3 23M",
+      hybridLabel: "Hybrid - Stockfish + Maia",
+      maiaConfirm: (name, modelMb, runtimeMissing) => `Maia-3 ${name} requires downloading a model of about ${modelMb} MB${runtimeMissing ? " and ONNX Runtime of about 11 MB" : ""} from Hugging Face/CDN and storing it in your browser. Allow download?`,
+      maiaDownloadCancelled: "Maia model download cancelled.",
+      maiaRuntimeLoading: (name) => `Downloading/loading ONNX Runtime for ${name}...`,
+      maiaModelLoading: (name) => `Downloading/loading model ${name}...`,
+      maiaDownloadReady: (name) => `${name} is ready in browser storage. Select it from the engine list to use it.`,
+      maiaDownloadFailed: (name, error) => `Could not download ${name}: ${error}`,
+      maiaEngineCancelled: "Maia download cancelled; using Stockfish 19.",
       movesUnit: "moves",
       togBook: "Opening book",
       togEarly: "Stop early when clear",
@@ -850,7 +889,6 @@
       stFindBoard: "Scanning for chessboard...",
       stWaitGame: "Waiting for game to start...",
       stOff: "Turned Off",
-      stTabPaused: "Paused (Tab hidden)",
       stNoMove: "No legal moves",
       stWaitBot: "Waiting for Bot...",
       stWaitOpp: "Waiting for opponent...",
@@ -860,6 +898,14 @@
     }
   };
   const T = () => STRINGS[cfg.lang === "en" ? "en" : "vi"];
+  const getEngineLabel = (engineId) => {
+    const labels = {
+      maia5: T().maia5Label,
+      maia23: T().maia23Label,
+      hybrid: T().hybridLabel
+    };
+    return labels[engineId] || ENGINES[engineId].label;
+  };
 
   function getRankLabel(elo) {
     const isVi = cfg.lang !== "en";
@@ -911,6 +957,10 @@
       allowBook: cfg.useBook && elo >= 1350,
       allowEarlyStop: cfg.earlyStop && cfg.searchMode !== "depth"
     };
+  }
+
+  function earlySuggestionDepth(targetDepth) {
+    return Math.max(1, Math.ceil(Math.max(1, Number(targetDepth) || 1) * 0.1));
   }
 
   function hasEngineOption(name) {
@@ -1413,7 +1463,7 @@
     .${CLS.x}{width:22px;height:22px;border-radius:6px;border:1px solid rgba(176,141,74,.5);background:#3B2616;color:#B9A27A;cursor:pointer;font-size:11px;line-height:1;display:flex;align-items:center;justify-content:center;}
     .${CLS.x}:hover{color:#F3E6C8;border-color:#D4A94F;}
 
-    .${CLS.statusBox}{padding:5px 8px;border-radius:7px;background:#1F130B;border:1px solid rgba(176,141,74,.4);font:500 10.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:#E8C979;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;}
+    .${CLS.statusBox}{padding:5px 8px;border-radius:7px;background:#1F130B;border:1px solid rgba(176,141,74,.4);font:500 10.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#E8C979;white-space:normal;overflow-wrap:anywhere;flex-shrink:0;max-height:4.2em;overflow:auto;}
 
     .${CLS.balWrap}{display:flex;flex-direction:column;gap:3px;flex-shrink:0;}
     .${CLS.balLabels}{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;}
@@ -1776,6 +1826,10 @@
 
   const secAnalysisBody = mkSection("analysis", () => T().secAnalysis);
   const analysisInset = el("div", CLS.inset);
+  const engineManager = el("div", CLS.inset);
+  const engineManagerTitle = el("div", null, T().secEngineManager);
+  engineManagerTitle.style.cssText = "font-size:10px;font-weight:700;letter-spacing:.08em;color:#E8C979;";
+  engineManager.appendChild(engineManagerTitle);
 
   const engineBox = el("div");
   const engineLbl = el("div", null, T().engine);
@@ -1785,8 +1839,9 @@
   engineSelect.style.cssText = "width:100%;background:#24170F;color:#F3E6C8;border:1px solid rgba(176,141,74,.55);border-radius:6px;padding:6px;font:11px ui-monospace,monospace;";
   ENGINE_ORDER.forEach(id => {
     const opt = document.createElement("option");
-    opt.value = id; opt.textContent = ENGINES[id].label;
+    opt.value = id; opt.textContent = getEngineLabel(id);
     engineSelect.appendChild(opt);
+    syncFns.push(() => { opt.textContent = getEngineLabel(id); });
   });
   engineSelect.value = cfg.engineId;
   engineSelect.addEventListener("change", () => {
@@ -1796,19 +1851,23 @@
   });
   engineBox.appendChild(engineLbl);
   engineBox.appendChild(engineSelect);
-  analysisInset.appendChild(engineBox);
+  engineManager.appendChild(engineBox);
 
   const maiaRow = el("div");
-  maiaRow.style.cssText = "display:none;gap:6px;margin:6px 0;";
-  const maiaDownloadBtn = el("button", CLS.actBtn, "Tải/Tải lại mô hình Maia");
-  maiaDownloadBtn.type = "button";
-  maiaDownloadBtn.style.cssText = "flex:1;font-size:10px;";
-  maiaDownloadBtn.addEventListener("click", () => {
-    const id = cfg.engineId === "maia23" ? "maia23" : "maia5";
-    cfg.engineId = id;
-    save();
-    fastResetEngine();
+  maiaRow.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:4px 0;";
+  const maia5DownloadBtn = el("button", `${CLS.actBtn} woodReset`, T().downloadMaia5);
+  const maia23DownloadBtn = el("button", `${CLS.actBtn} woodReset`, T().downloadMaia23);
+  const maiaModelInstalled = { maia5: false, maia23: false };
+  [maia5DownloadBtn, maia23DownloadBtn].forEach(button => {
+    button.type = "button";
+    button.style.cssText = "font-size:9px;white-space:normal;min-height:30px;";
   });
+  maia5DownloadBtn.addEventListener("click", () => downloadMaiaEngine("maia5"));
+  maia23DownloadBtn.addEventListener("click", () => downloadMaiaEngine("maia23"));
+  maiaRow.appendChild(maia5DownloadBtn);
+  maiaRow.appendChild(maia23DownloadBtn);
+  engineManager.appendChild(maiaRow);
+
   const hybridMaiaSelect = el("select");
   const hybridSfSelect = el("select");
   [hybridMaiaSelect, hybridSfSelect].forEach((select) => {
@@ -1816,8 +1875,9 @@
   });
   ["maia5", "maia23"].forEach((id) => {
     const opt = document.createElement("option");
-    opt.value = id; opt.textContent = ENGINES[id].label;
+    opt.value = id; opt.textContent = getEngineLabel(id);
     hybridMaiaSelect.appendChild(opt);
+    syncFns.push(() => { opt.textContent = getEngineLabel(id); });
   });
   ["sf19", "sf18", "sf10"].forEach((id) => {
     const opt = document.createElement("option");
@@ -1836,14 +1896,16 @@
     save();
     if (cfg.engineId === "hybrid") fastResetEngine();
   });
-  maiaRow.appendChild(maiaDownloadBtn);
-  analysisInset.appendChild(maiaRow);
   const hybridBox = el("div");
   hybridBox.style.display = "none";
   hybridBox.style.cssText += ";gap:6px;margin:6px 0;";
   hybridBox.appendChild(hybridMaiaSelect);
   hybridBox.appendChild(hybridSfSelect);
-  analysisInset.appendChild(hybridBox);
+  engineManager.appendChild(hybridBox);
+  const engineManagerHint = el("div", null, T().maiaDownloadHint);
+  engineManagerHint.style.cssText = "font-size:9px;line-height:1.35;color:#B9A27A;";
+  engineManager.appendChild(engineManagerHint);
+  scrollBody.insertBefore(engineManager, scrollBody.firstChild);
 
   const searchModeRow = el("div");
   searchModeRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10.5px;margin:2px 0 6px;";
@@ -2025,10 +2087,11 @@
     } else {
       aborted = false;
       lastKey = "";
-      tick(true);
     }
     save();
     syncUI();
+    setStatus(cfg.enabled ? "Đã bật phân tích." : "Đã tắt phân tích.");
+    if (cfg.enabled) tick(true);
   };
 
   const recalcBtn = el("button", `${CLS.actBtn} brass`, `↻ ${T().btnReanalyze}`);
@@ -2251,7 +2314,10 @@
     movesVal.textContent = `${cfg.maxMoves} ${T().movesUnit}`;
     if (document.activeElement !== movesInp) movesInp.value = String(cfg.maxMoves);
     if (document.activeElement !== engineSelect) engineSelect.value = cfg.engineId;
-    maiaRow.style.display = cfg.engineId === "maia5" || cfg.engineId === "maia23" ? "flex" : "none";
+    engineManagerTitle.textContent = T().secEngineManager;
+    engineManagerHint.textContent = T().maiaDownloadHint;
+    maia5DownloadBtn.textContent = maiaModelInstalled.maia5 ? T().maiaDownloaded("5M") : T().downloadMaia5;
+    maia23DownloadBtn.textContent = maiaModelInstalled.maia23 ? T().maiaDownloaded("23M") : T().downloadMaia23;
     hybridBox.style.display = cfg.engineId === "hybrid" ? "grid" : "none";
     hybridBox.style.gridTemplateColumns = "1fr 1fr";
     const mpvOption = engineOptions["multipv"];
@@ -2287,7 +2353,10 @@
     if (document.activeElement !== threadControl.input) threadControl.input.value = String(cfg.threads);
 
     powerBtn.className = `${CLS.actBtn} ${cfg.enabled ? "powerOn" : "powerOff"}`;
-    powerBtn.textContent = cfg.enabled ? `● ${T().btnOn}` : `○ ${T().btnOff}`;
+    powerBtn.setAttribute("aria-pressed", cfg.enabled ? "true" : "false");
+    powerBtn.textContent = cfg.enabled
+      ? (cfg.lang === "en" ? "● ON" : "● ĐANG BẬT")
+      : (cfg.lang === "en" ? "○ OFF" : "○ ĐANG TẮT");
     recalcBtn.textContent = `↻ ${T().btnReanalyze}`;
     swapTurnBtn.textContent = `⇄ ${T().btnSwapTurn}`;
     resetBtn.textContent = `⚡ ${T().btnReset}`;
@@ -2303,7 +2372,7 @@
             : T().updateInitial;
     fab.classList.toggle("off", !cfg.enabled);
 
-    balWrap.style.display = cfg.showBalance ? "flex" : "none";
+    balWrap.style.display = cfg.showBalance && balanceBarReady && !openingBookActive ? "flex" : "none";
     const activeCoach = cfg.coachMode && cfg.enabled;
     coachFloat.style.display = activeCoach ? "flex" : "none";
 
@@ -2372,8 +2441,14 @@
   function setStatus(text) { const t = text + (lastTurnTag ? ` · ${lastTurnTag}` : ""); if (statusBox.textContent !== t) statusBox.textContent = t; }
 
   function updateBalanceBar(myWinPct, isWhiteSide) {
+    if (openingBookActive) {
+      balWrap.style.display = "none";
+      return;
+    }
     const whitePct = isWhiteSide ? myWinPct : (100 - myWinPct);
     const blackPct = 100 - whitePct;
+    balanceBarReady = true;
+    balWrap.style.display = cfg.showBalance ? "flex" : "none";
     balWhiteBar.style.width = `${whitePct}%`;
     balWhiteTxt.textContent = T().whitePct(whitePct);
     balBlackTxt.textContent = T().blackPct(blackPct);
@@ -2407,9 +2482,18 @@
       coachDot.style.boxShadow = "0 0 6px #D98E2B";
       coachTitle.textContent = lastStr;
       if (Array.isArray(oppPredictions) && oppPredictions.length > 0) {
-        coachBody.textContent = isVi
-          ? "Dự đoán các nước đáp trả tiếp theo của đối thủ:"
-          : "Predicted next moves for opponent:";
+        coachBody.textContent = openingBookActive
+          ? (isVi ? "Các khai cuộc có thể tiếp diễn:" : "Opening continuations:")
+          : isVi ? "Dự đoán các nước đáp trả tiếp theo của đối thủ:"
+            : "Predicted next moves for opponent:";
+        if (openingBookActive) {
+          coachList.replaceChildren(...oppPredictions.slice(0, 3).map((pm) => {
+            const item = document.createElement("li");
+            item.textContent = getOpeningLabel(pm) || pm.openingName || "";
+            return item;
+          }));
+          return;
+        }
         const reviewText = getMoveReviewText(lastMoveReview);
         const reviewItem = reviewText ? `<li>${reviewText}</li>` : "";
         coachList.innerHTML = reviewItem + oppPredictions.slice(0, 3).map((pm, idx) => {
@@ -2513,6 +2597,8 @@
   function revokeEngineBlobs() {
     if (sfBlobUrl) { try { URL.revokeObjectURL(sfBlobUrl); } catch (e) {} sfBlobUrl = null; }
     if (sfWasmBlobUrl) { try { URL.revokeObjectURL(sfWasmBlobUrl); } catch (e) {} sfWasmBlobUrl = null; }
+    extraEngineBlobUrls.forEach(url => { try { URL.revokeObjectURL(url); } catch (e) {} });
+    extraEngineBlobUrls = [];
   }
 
   function stopEngineLoadTimer() {
@@ -2520,7 +2606,7 @@
   }
 
   function stopEngineWorker() {
-    if (sf) { try { sf.terminate(); } catch (e) {} sf = null; }
+    if (sf) { try { if (typeof sf.terminate === "function") sf.terminate(); } catch (e) {} sf = null; }
   }
 
   function fallbackEngine(token, failedId, reason) {
@@ -2546,7 +2632,7 @@
       setStatus(`${ENGINES[failedId].label} lỗi (${reason}), đang chuyển sang ${ENGINES[nextId].label}...`);
       loadEngine(token, nextId);
     } else {
-      setStatus(`Không tải được Stockfish. Engine cuối cùng (${ENGINES[failedId].label}) thất bại: ${reason}`);
+      setStatus(`Không khởi động được ${ENGINES[failedId].label}: ${reason}`);
     }
   }
 
@@ -2571,6 +2657,7 @@
         if (token !== engineLoadToken) return;
         fallbackEngine(token, engineId, "Worker không giải mã được dữ liệu phản hồi");
       };
+      setStatus(`${ENGINES[engineId].label} · Worker đã chạy, đang chờ UCI handshake...`);
       sf.postMessage("uci");
     } catch (e) {
       fallbackEngine(token, engineId, e && e.message ? e.message : "không tạo được Worker");
@@ -2637,11 +2724,24 @@
   }
 
   async function writeCustomAssetDB(key, value) {
-    try {
-      const db = await openEngineDB();
+    const db = await openEngineDB();
+    await new Promise((resolve, reject) => {
       const tx = db.transaction(ENGINE_STORE, "readwrite");
       tx.objectStore(ENGINE_STORE).put(value, key);
-    } catch (e) {}
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error("Không lưu được engine vào IndexedDB"));
+    });
+  }
+
+  async function refreshMaiaDownloadButtons() {
+    const [maia5, maia23] = await Promise.all([
+      readCustomAssetDB("maia:maia5:model"),
+      readCustomAssetDB("maia:maia23:model")
+    ]);
+    maiaModelInstalled.maia5 = !!(maia5 && maia5.modelBuffer);
+    maiaModelInstalled.maia23 = !!(maia23 && maia23.modelBuffer);
+    maia5DownloadBtn.textContent = maiaModelInstalled.maia5 ? T().maiaDownloaded("5M") : T().downloadMaia5;
+    maia23DownloadBtn.textContent = maiaModelInstalled.maia23 ? T().maiaDownloaded("23M") : T().downloadMaia23;
   }
 
   function fetchEngineAssetWithFallback(url, responseType, onSuccess, onFailure) {
@@ -2705,6 +2805,7 @@
         return;
       }
       if (!engine.wasm) {
+        if (engineId === cfg.engineId) setStatus(`${engine.label} · chưa có cache, đang tải JavaScript...`);
         fetchEngineAssetWithFallback(engine.js, "text", (r) => {
           const jsText = r.responseText || "";
           if (jsText.length < 10000 || /<!doctype html/i.test(jsText.slice(0, 500))) { finishErr(new Error("file JavaScript không hợp lệ")); return; }
@@ -2713,9 +2814,11 @@
         return;
       }
       if (typeof WebAssembly !== "object") { finishErr(new Error("trình duyệt không hỗ trợ WebAssembly")); return; }
+      if (engineId === cfg.engineId) setStatus(`${engine.label} · chưa có cache, đang tải WebAssembly...`);
       fetchEngineAssetWithFallback(engine.wasm, "arraybuffer", (wr) => {
         const wasmData = wr.response;
         if (!wasmData || !wasmData.byteLength || wasmData.byteLength < 100000) { finishErr(new Error("file WASM không hợp lệ")); return; }
+        if (engineId === cfg.engineId) setStatus(`${engine.label} · WebAssembly đã tải, đang tải JavaScript...`);
         fetchEngineAssetWithFallback(engine.js, "text", (jr) => {
           const jsText = jr.responseText || "";
           if (jsText.length < 10000 || /<!doctype html/i.test(jsText.slice(0, 500))) { finishErr(new Error("file JavaScript không hợp lệ")); return; }
@@ -2746,9 +2849,10 @@
             wasmData: wasmResult.response
           };
           if (!assets.jsText || !assets.mjsText || !assets.wasmData) { onFailure(new Error("Bộ chạy ONNX không hợp lệ")); return; }
-          ortRuntimeCache = assets;
-          writeCustomAssetDB("maia:ort-runtime", assets);
-          onSuccess(assets);
+          writeCustomAssetDB("maia:ort-runtime", assets).then(() => {
+            ortRuntimeCache = assets;
+            onSuccess(assets);
+          }, onFailure);
         }, onFailure);
       }, onFailure);
     }, onFailure);
@@ -2762,9 +2866,80 @@
     fetchEngineAssetWithFallback(engine.modelUrl, "arraybuffer", (result) => {
       const modelBuffer = result.response;
       if (!modelBuffer || modelBuffer.byteLength < 1000000) { onFailure(new Error("Mô hình Maia tải về không hợp lệ")); return; }
-      writeCustomAssetDB(`maia:${engineId}:model`, { modelBuffer });
-      onSuccess(modelBuffer);
+      writeCustomAssetDB(`maia:${engineId}:model`, { modelBuffer }).then(() => onSuccess(modelBuffer), onFailure);
     }, onFailure);
+  }
+
+  async function confirmMaiaDownload(engineId) {
+    const modelCache = await readCustomAssetDB(`maia:${engineId}:model`);
+    const runtimeCache = await readCustomAssetDB("maia:ort-runtime");
+    if (modelCache && modelCache.modelBuffer && runtimeCache && runtimeCache.jsText && runtimeCache.mjsText && runtimeCache.wasmData) return true;
+    const model = ENGINES[engineId];
+    const modelMb = model ? Math.round(model.size / 1048576) : 0;
+    const runtimeMissing = !(runtimeCache && runtimeCache.jsText && runtimeCache.mjsText && runtimeCache.wasmData);
+    return window.confirm(
+      T().maiaConfirm(engineId === "maia23" ? "23M" : "5M", modelMb, runtimeMissing)
+    );
+  }
+
+  function prepareMaiaEngine(token, engineId, hybrid = false) {
+    confirmMaiaDownload(engineId).then((allowed) => {
+      if (token !== engineLoadToken) return;
+      if (!allowed) {
+        cfg.engineId = "sf19";
+        save();
+        syncUI();
+        setStatus(T().maiaEngineCancelled);
+        loadEngine(token, "sf19");
+        return;
+      }
+      setStatus(T().maiaRuntimeLoading(getEngineLabel(engineId)));
+      loadOrtRuntime((runtime) => {
+        if (token !== engineLoadToken) return;
+        setStatus(T().maiaModelLoading(getEngineLabel(engineId)));
+        loadMaiaModel(engineId, (modelBuffer) => {
+          if (token !== engineLoadToken) return;
+          refreshMaiaDownloadButtons();
+          if (!hybrid) {
+            spawnMaiaWorker(token, engineId, modelBuffer, runtime);
+            return;
+          }
+          const stockfishId = ENGINES[cfg.hybridStockfish] && ENGINES[cfg.hybridStockfish].wasm
+            ? cfg.hybridStockfish : "sf19";
+          setStatus(`Đang tải/đọc ${ENGINES[stockfishId].label} cho chế độ kết hợp...`);
+          getCachedEngineAssets(stockfishId, ENGINES[stockfishId], (assets) => {
+            if (token !== engineLoadToken) return;
+            spawnHybridWorker(token, engineId, modelBuffer, runtime, stockfishId, assets);
+          }, (error) => fallbackEngine(token, "hybrid", error && error.message ? error.message : "không tải được Stockfish cho Hybrid"));
+        }, (error) => fallbackEngine(token, hybrid ? "hybrid" : engineId, error && error.message ? error.message : "không tải được model Maia"));
+      }, (error) => fallbackEngine(token, hybrid ? "hybrid" : engineId, error && error.message ? error.message : "không tải được ONNX Runtime"));
+    }).catch((error) => fallbackEngine(token, hybrid ? "hybrid" : engineId, error && error.message ? error.message : "không kiểm tra được quyền tải Maia"));
+  }
+
+  async function downloadMaiaEngine(engineId) {
+    const button = engineId === "maia23" ? maia23DownloadBtn : maia5DownloadBtn;
+    button.disabled = true;
+    try {
+      const allowed = await confirmMaiaDownload(engineId);
+      if (!allowed) {
+        setStatus(T().maiaDownloadCancelled);
+        return;
+      }
+      const label = engineId === "maia23" ? "Maia-3 23M" : "Maia-3 5M";
+      setStatus(T().maiaRuntimeLoading(label));
+      await new Promise((resolve, reject) => loadOrtRuntime(resolve, reject));
+      setStatus(T().maiaModelLoading(label));
+      await new Promise((resolve, reject) => loadMaiaModel(engineId, resolve, reject));
+      setStatus(T().maiaDownloadReady(label));
+    } catch (error) {
+      setStatus(T().maiaDownloadFailed(
+        engineId === "maia23" ? "Maia-3 23M" : "Maia-3 5M",
+        error && error.message ? error.message : error
+      ));
+    } finally {
+      button.disabled = false;
+      refreshMaiaDownloadButtons();
+    }
   }
 
   function maiaWorkerBody() {
@@ -2776,11 +2951,23 @@
       "function own(p,w){return p?(w?(p===p.toUpperCase()):(p===p.toLowerCase())):false;}",
       "var dr=[[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]], kn=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];",
       "function mirrorMove(u){return u[0]+(9-(+u[1]))+u[2]+(9-(+u[3]))+u.slice(4)}",
-      "function parse(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),g=[],r,c,i,ch,z;for(r=0;r<8;r++){var row=[];for(i=0;i<rows[r].length;i++){ch=rows[r][i];if(ch>='1'&&ch<='8'){z=+ch;while(z--)row.push('')}else row.push(ch)}g.push(row)}var ep=p[3]&&p[3]!=='-'?{r:8-(+p[3][1]),c:files.indexOf(p[3][0])}:null;return{g:g,w:p[1]!=='b',cs:p[2]||'-',ep:ep}}",
+      "function parse(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),g=[],r,c,i,ch,z;for(r=0;r<8;r++){var row=[];for(i=0;i<rows[r].length;i++){ch=rows[r][i];if(ch>='1'&&ch<='8'){z=+ch;while(z--)row.push('')}else row.push(ch)}g.push(row)}var cs=p[2]||'-',ep=p[3]&&p[3]!=='-'?{r:8-(+p[3][1]),c:files.indexOf(p[3][0])}:null;return{g:g,wtm:p[1]!=='b',cast:{K:cs.indexOf('K')>=0,Q:cs.indexOf('Q')>=0,k:cs.indexOf('k')>=0,q:cs.indexOf('q')>=0},ep:ep}}",
       "function clone(g){return g.map(function(row){return row.slice()})}",
-      "function att(g,r,c,byW){var pr=byW?1:-1,p=byW?'P':'p',n=byW?'N':'n',b=byW?'B':'b',rk=byW?'R':'r',q=byW?'Q':'q',k=byW?'K':'k',i,rr,cc,x;if(r+pr>=0&&r+pr<8){if(c>0&&g[r+pr][c-1]===p)return true;if(c<7&&g[r+pr][c+1]===p)return true}for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr>=0&&rr<8&&cc>=0&&cc<8&&g[rr][cc]===n)return true}for(i=0;i<8;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(i<4?(x===rk||x===q):(x===b||x===q))return true;if(x===k)return true;break}rr+=dr[i][0];cc+=dr[i][1]}return false}",
+      "function att(g,r,c,byW){var pr=byW?1:-1,p=byW?'P':'p',n=byW?'N':'n',b=byW?'B':'b',rk=byW?'R':'r',q=byW?'Q':'q',k=byW?'K':'k',i,rr,cc,x;if(r+pr>=0&&r+pr<8){if(c>0&&g[r+pr][c-1]===p)return true;if(c<7&&g[r+pr][c+1]===p)return true}for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr>=0&&rr<8&&cc>=0&&cc<8&&g[rr][cc]===n)return true}for(i=0;i<8;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(i<4?(x===rk||x===q):(x===b||x===q))return true;if(x===k)return true;break}rr+=dr[i][0];cc+=dr[i][1]}}return false}",
       "function inCheck(g,w){for(var r=0;r<8;r++)for(var c=0;c<8;c++)if(g[r][c]===(w?'K':'k'))return att(g,r,c,!w);return false}",
-      "function legal(fen){var s=parse(fen),g=s.g,w=s.w,out=[],r,c,p,lp,i,rr,cc,x,d;function add(fr,fc,tr,tc,pr,fl){var ng=clone(g),piece=ng[fr][fc];ng[fr][fc]='';if(fl==='ep')ng[fr][tc]='';ng[tr][tc]=pr?(w?pr.toUpperCase():pr):piece;if(fl==='oo'){ng[fr][5]=ng[fr][7];ng[fr][7]=''}if(fl==='ooo'){ng[fr][3]=ng[fr][0];ng[fr][0]=''}if(!inCheck(ng,w))out.push(files[fc]+(8-fr)+files[tc]+(8-tr)+(pr||''))}for(r=0;r<8;r++)for(c=0;c<8;c++){p=g[r][c];if(!p||!own(p,w))continue;lp=p.toLowerCase();if(lp==='p'){d=w?-1:1;rr=r+d;if(rr>=0&&rr<8){if(!g[rr][c]){if(rr===0||rr===7)for(i=0;i<4;i++)add(r,c,rr,c,['q','r','b','n'][i]);else{add(r,c,rr,c);if(r==(w?6:1)&&!g[r+2*d][c])add(r,c,r+2*d,c,'','dp')}for(i=-1;i<=1;i+=2){cc=c+i;if(cc<0||cc>7)continue;if(g[rr][cc]&&!own(g[rr][cc],w)){if(rr===0||rr===7)for(var q=0;q<4;q++)add(r,c,rr,cc,['q','r','b','n'][q]);else add(r,c,rr,cc)}else if(!g[rr][cc]&&s.ep&&s.ep.r===rr&&s.ep.c===cc)add(r,c,rr,cc,'','ep')}}}else if(lp==='n'){for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr>=0&&rr<8&&cc>=0&&cc<8&&( !g[rr][cc]||!own(g[rr][cc],w)))add(r,c,rr,cc)}}else{var start=lp==='b'?4:0,end=lp==='r'?4:(lp==='b'?8:(lp==='q'?8:8));for(i=start;i<end;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(!own(x,w))add(r,c,rr,cc);break}add(r,c,rr,cc);if(lp==='k')break;rr+=dr[i][0];cc+=dr[i][1]}}}}return out}",
+      "function legal(fen){",
+      "  var st=parse(fen),g=st.g,w=st.wtm,out=[],r,c,p,lp,i,rr,cc,x,d;",
+      "  function add(fr,fc,tr,tc,pr,fl){var ng=clone(g),piece=ng[fr][fc];ng[fr][fc]='';if(fl==='ep')ng[fr][tc]='';ng[tr][tc]=pr?(w?pr.toUpperCase():pr):piece;if(fl==='oo'){ng[fr][5]=ng[fr][7];ng[fr][7]=''}if(fl==='ooo'){ng[fr][3]=ng[fr][0];ng[fr][0]=''}if(!inCheck(ng,w))out.push(files[fc]+(8-fr)+files[tc]+(8-tr)+(pr||''))}",
+      "  function addP(fr,fc,tr,tc,fl){if(tr===0||tr===7){var a=['q','r','b','n'];for(var j=0;j<4;j++)add(fr,fc,tr,tc,a[j],fl)}else add(fr,fc,tr,tc,'',fl)}",
+      "  for(r=0;r<8;r++)for(c=0;c<8;c++){p=g[r][c];if(!p||!own(p,w))continue;lp=p.toLowerCase();",
+      "    if(lp==='p'){d=w?-1:1;rr=r+d;if(rr>=0&&rr<8){if(!g[rr][c]){addP(r,c,rr,c,'');if(r===(w?6:1)&&!g[r+2*d][c])add(r,c,r+2*d,c,'','dp')}for(i=-1;i<=1;i+=2){cc=c+i;if(cc<0||cc>7)continue;x=g[rr][cc];if(x&&!own(x,w))addP(r,c,rr,cc,'');else if(!x&&st.ep&&st.ep.r===rr&&st.ep.c===cc)add(r,c,rr,cc,'','ep')}}}",
+      "    else if(lp==='n'){for(i=0;i<8;i++){rr=r+kn[i][0];cc=c+kn[i][1];if(rr<0||rr>7||cc<0||cc>7)continue;x=g[rr][cc];if(!x||!own(x,w))add(r,c,rr,cc)}}",
+      "    else{var fm=lp==='b'?4:0,to=lp==='r'?4:8;for(i=fm;i<to;i++){rr=r+dr[i][0];cc=c+dr[i][1];while(rr>=0&&rr<8&&cc>=0&&cc<8){x=g[rr][cc];if(x){if(!own(x,w))add(r,c,rr,cc);break}add(r,c,rr,cc);if(lp==='k')break;rr+=dr[i][0];cc+=dr[i][1]}}",
+      "      if(lp==='k'&&r===(w?7:0)&&c===4&&!inCheck(g,w)){var rk=w?'R':'r';if((w?st.cast.K:st.cast.k)&&!g[r][5]&&!g[r][6]&&g[r][7]===rk&&!att(g,r,5,!w)&&!att(g,r,6,!w))add(r,4,r,6,'','oo');if((w?st.cast.Q:st.cast.q)&&!g[r][3]&&!g[r][2]&&!g[r][1]&&g[r][0]===rk&&!att(g,r,3,!w)&&!att(g,r,2,!w))add(r,4,r,2,'','ooo')}",
+      "    }",
+      "  }",
+      "  return out;",
+      "}",
       "function tokenize(fen){var p=fen.split(/\\s+/),rows=p[0].split('/'),b=p[1]==='b',t=new Float32Array(768),pm={p:0,n:1,b:2,r:3,q:4,k:5},r,c,i,ch,row,lp,isB,sq,idx;for(r=0;r<8;r++){c=0;row=rows[r];for(i=0;i<row.length;i++){ch=row[i];if(ch>='1'&&ch<='8'){c+=+ch}else{lp=ch.toLowerCase();isB=(ch===lp);sq=(b?r:(7-r))*8+c;idx=pm[lp]+((b?!isB:isB)?6:0);t[sq*12+idx]=1;c++}}}return t}",
       "var sessionP=null,fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',modelName='Maia-3',uciElo=1500,limit=false,multiPV=1,chain=Promise.resolve();",
       "function handle(line){if(line&&typeof line==='object'&&line.type==='init'){modelName=line.name||'Maia-3';ort.env.wasm.numThreads=(self.crossOriginIsolated?Math.min(2,self.navigator.hardwareConcurrency||2):1);ort.env.wasm.wasmPaths={mjs:line.mjsUrl,wasm:line.wasmUrl};sessionP=ort.InferenceSession.create(new Uint8Array(line.modelBuf),{graphOptimizationLevel:'basic',executionProviders:['wasm']});return sessionP.then(function(){},function(e){throw e});}line=String(line||'').trim();if(line==='uci'){postMessage('id name '+modelName);postMessage('option name UCI_Elo type spin default 1500 min 600 max 2600');postMessage('option name UCI_LimitStrength type check default false');postMessage('option name MultiPV type spin default 1 min 1 max 20');postMessage('uciok');return}if(line==='isready'){return(sessionP||Promise.reject('no session')).then(function(){postMessage('readyok')})}var m=line.match(/^setoption name (.+?) value (.+)$/);if(m){if(m[1]==='UCI_Elo')uciElo=Math.max(600,Math.min(2600,+m[2]||1500));else if(m[1]==='UCI_LimitStrength')limit=m[2]==='true';else if(m[1]==='MultiPV')multiPV=Math.max(1,Math.min(20,+m[2]||1));return}if(line.indexOf('position fen ')===0){fen=line.slice(13).trim();return}if(line.indexOf('go ')===0||line==='go'){return(sessionP||Promise.reject('no session')).then(function(sess){var lm=legal(fen);if(!lm.length){postMessage('bestmove (none)');return}var turnB=fen.split(/\\s+/)[1]==='b',elo=limit?uciElo:2600,feeds={tokens:new ort.Tensor('float32',tokenize(fen),[1,64,12]),elo_self:new ort.Tensor('float32',new Float32Array([elo]),[1]),elo_oppo:new ort.Tensor('float32',new Float32Array([elo]),[1])};return sess.run(feeds).then(function(out){var lv=out.logits_value.data,mx=Math.max(lv[0],lv[1],lv[2]),a=Math.exp(lv[0]-mx),b=Math.exp(lv[1]-mx),c=Math.exp(lv[2]-mx),wp=(c+.5*b)/(a+b+c),cp=Math.round(400*Math.log10(Math.max(.0001,wp)/Math.max(.0001,1-wp))),lmv=out.logits_move.data,scored=[];for(var i=0;i<lm.length;i++){var u=lm[i],k=turnB?mirrorMove(u):u,idx=moveIndex[k];scored.push({uci:u,logit:idx!==undefined?lmv[idx]:-1e9})}scored.sort(function(x,y){return y.logit-x.logit});var top=scored[0].logit,n=Math.min(multiPV,scored.length);for(i=0;i<n;i++){var mvCp=i===0?cp:cp-Math.round(Math.max(0,top-scored[i].logit)*30);postMessage('info depth 1 multipv '+(i+1)+' score cp '+mvCp+' pv '+scored[i].uci)}postMessage('bestmove '+scored[0].uci)})})}}",
@@ -2795,18 +2982,191 @@
       revokeEngineBlobs();
       const mjsUrl = URL.createObjectURL(new Blob([runtime.mjsText], { type: "application/javascript" }));
       const wasmUrl = URL.createObjectURL(new Blob([runtime.wasmData], { type: "application/wasm" }));
+      extraEngineBlobUrls.push(mjsUrl, wasmUrl);
       sfBlobUrl = URL.createObjectURL(new Blob([runtime.jsText + "\n;\n" + maiaWorkerBody()], { type: "application/javascript" }));
-      sfWasmBlobUrl = mjsUrl;
       sf = new Worker(sfBlobUrl);
       sf.onmessage = onEngine;
       sf.onerror = (e) => {
         if (token !== engineLoadToken) return;
         fallbackEngine(token, engineId, e && e.message ? e.message : "Maia worker bị chặn");
       };
+      sf.onmessageerror = () => {
+        if (token !== engineLoadToken) return;
+        fallbackEngine(token, engineId, "Maia Worker không giải mã được dữ liệu phản hồi");
+      };
+      setStatus(`${ENGINES[engineId].label} · model đã tải, đang khởi động ONNX Worker...`);
       sf.postMessage({ type: "init", modelBuf: modelBuffer, mjsUrl, wasmUrl, name: ENGINES[engineId].label }, [modelBuffer]);
       sf.postMessage("uci");
     } catch (e) {
       fallbackEngine(token, engineId, e && e.message ? e.message : "không tạo được Maia worker");
+    }
+  }
+
+  function spawnHybridWorker(token, maiaId, modelBuffer, runtime, stockfishId, stockfishAssets) {
+    if (token !== engineLoadToken) return;
+    try {
+      const mjsUrl = URL.createObjectURL(new Blob([runtime.mjsText], { type: "application/javascript" }));
+      const wasmUrl = URL.createObjectURL(new Blob([runtime.wasmData], { type: "application/wasm" }));
+      const maiaUrl = URL.createObjectURL(new Blob([runtime.jsText + "\n;\n" + maiaWorkerBody()], { type: "application/javascript" }));
+      const stockfishUrl = URL.createObjectURL(new Blob([stockfishAssets.jsText], { type: "application/javascript" }));
+      extraEngineBlobUrls.push(mjsUrl, wasmUrl, maiaUrl, stockfishUrl);
+      let stockfishWorkerUrl = stockfishUrl;
+      if (stockfishAssets.wasmData) {
+        const stockfishWasmUrl = URL.createObjectURL(new Blob([stockfishAssets.wasmData], { type: "application/wasm" }));
+        extraEngineBlobUrls.push(stockfishWasmUrl);
+        stockfishWorkerUrl = stockfishUrl + "#" + encodeURIComponent(stockfishWasmUrl);
+      }
+      const maiaWorker = new Worker(maiaUrl);
+      const stockfishWorker = new Worker(stockfishWorkerUrl);
+      let maiaUci = false, stockfishUci = false, maiaReady = false, stockfishReady = false;
+      let phase = "idle", position = "", candidates = [], maiaPreference = Object.create(null);
+      const stockfishScores = Object.create(null);
+      const emit = (line) => onEngine({ data: line });
+      const maiaElo = () => {
+        const params = getEloParams();
+        return params.limited ? params.uciElo : 2600;
+      };
+      const finishHybrid = (uci, infoLine = "") => {
+        phase = "idle";
+        if (infoLine) emit(infoLine.replace(/\s+multipv\s+\d+/, " multipv 1"));
+        emit(`bestmove ${uci || "(none)"}`);
+      };
+      const startStockfishFilter = () => {
+        if (!candidates.length) { finishHybrid("(none)"); return; }
+        phase = "filter";
+        Object.keys(stockfishScores).forEach(key => delete stockfishScores[key]);
+        stockfishWorker.postMessage(`setoption name MultiPV value ${candidates.length}`);
+        stockfishWorker.postMessage(position);
+        stockfishWorker.postMessage(`go depth ${Math.max(4, Math.min(16, Number(cfg.hybridDepth) || 8))} searchmoves ${candidates.join(" ")}`);
+      };
+      const selectHybridMove = (fallbackMove) => {
+        const scored = candidates.map(uci => ({ uci, score: stockfishScores[uci] }))
+          .filter(item => item.score && Number.isFinite(item.score.value));
+        if (!scored.length) return finishHybrid(fallbackMove);
+        const bestScore = Math.max(...scored.map(item => item.score.value));
+        const finalists = scored.filter(item => bestScore - item.score.value <= 180);
+        finalists.sort((a, b) => (maiaPreference[b.uci] || 0) - (maiaPreference[a.uci] || 0));
+        const selected = finalists[0] || scored[0];
+        finishHybrid(selected.uci, selected.score.line);
+      };
+      maiaWorker.onerror = stockfishWorker.onerror = (error) => {
+        if (token !== engineLoadToken) return;
+        fallbackEngine(token, "hybrid", error && error.message ? error.message : "Hybrid Worker bị lỗi");
+      };
+      maiaWorker.onmessage = (event) => {
+        if (token !== engineLoadToken) return;
+        const line = String(event.data || "");
+        if (/^info string Maia error/.test(line)) {
+          fallbackEngine(token, "hybrid", line);
+          return;
+        }
+        if (line.startsWith("option name ")) emit(line);
+        else if (line === "uciok") {
+          maiaUci = true;
+          if (stockfishUci) emit("uciok");
+        } else if (line === "readyok") {
+          maiaReady = true;
+          if (stockfishReady) emit("readyok");
+        } else if (phase === "maia" && line.startsWith("info")) {
+          const score = line.match(/ score cp (-?\d+)/);
+          const move = line.match(/ pv ([a-h][1-8][a-h][1-8][qrbn]?)/);
+          if (move) {
+            if (!candidates.includes(move[1]) && candidates.length < Math.max(2, Math.min(10, Number(cfg.hybridCandidates) || 5))) {
+              candidates.push(move[1]);
+            }
+            if (score) maiaPreference[move[1]] = Number(score[1]);
+          }
+        } else if (phase === "maia" && line.startsWith("bestmove")) {
+          const bestMove = (line.match(/^bestmove ([a-h][1-8][a-h][1-8][qrbn]?)/) || [])[1] || "";
+          if (bestMove && !candidates.includes(bestMove)) candidates.unshift(bestMove);
+          if (job && (job.kind === "threat" || job.kind === "opp_predict")) {
+            finishHybrid(bestMove);
+          } else {
+            startStockfishFilter();
+          }
+        }
+      };
+      stockfishWorker.onmessage = (event) => {
+        if (token !== engineLoadToken) return;
+        const line = String(event.data || "");
+        if (line.startsWith("option name ")) emit(line);
+        else if (line === "uciok") {
+          stockfishUci = true;
+          if (maiaUci) emit("uciok");
+        } else if (line === "readyok") {
+          stockfishReady = true;
+          if (maiaReady) emit("readyok");
+        } else if (phase === "direct") {
+          emit(line);
+          if (line.startsWith("bestmove")) phase = "idle";
+        } else if (phase === "filter" && line.startsWith("info") && !/ (lowerbound|upperbound)/.test(line)) {
+          const score = line.match(/ score (cp|mate) (-?\d+)/);
+          const move = line.match(/ pv ([a-h][1-8][a-h][1-8][qrbn]?)/);
+          if (score && move) {
+            const raw = Number(score[2]);
+            const value = score[1] === "mate" ? (raw > 0 ? 30000 - raw : -30000 - raw) : raw;
+            const depth = Number((line.match(/ depth (\d+)/) || [0, 0])[1]);
+            const previous = stockfishScores[move[1]];
+            if (!previous || depth >= previous.depth) stockfishScores[move[1]] = { value, depth, line };
+          }
+        } else if (phase === "filter" && line.startsWith("bestmove")) {
+          const fallbackMove = candidates[0] || (line.match(/^bestmove ([a-h][1-8][a-h][1-8][qrbn]?)/) || [])[1] || "";
+          selectHybridMove(fallbackMove);
+        }
+      };
+      sf = {
+        postMessage(command) {
+          const text = String(command || "").trim();
+          if (text === "uci") { maiaWorker.postMessage("uci"); stockfishWorker.postMessage("uci"); return; }
+          if (text === "isready") { maiaWorker.postMessage("isready"); stockfishWorker.postMessage("isready"); return; }
+          if (text === "ucinewgame") { maiaWorker.postMessage("ucinewgame"); stockfishWorker.postMessage("ucinewgame"); return; }
+          if (text.startsWith("setoption name ")) {
+            maiaWorker.postMessage(text);
+            stockfishWorker.postMessage(text);
+            return;
+          }
+          if (text.startsWith("position ")) {
+            position = text;
+            maiaWorker.postMessage(text);
+            stockfishWorker.postMessage(text);
+            return;
+          }
+          if (text === "stop") {
+            if (phase === "maia") {
+              if (candidates[0]) { finishHybrid(candidates[0]); return; }
+              maiaWorker.postMessage("stop");
+            } else if (phase === "filter" || phase === "direct") stockfishWorker.postMessage("stop");
+            return;
+          }
+          if (text.startsWith("go")) {
+            const isDirect = !!(job && (job.kind === "threat" || job.kind === "opp_predict"));
+            if (isDirect) {
+              phase = "direct";
+              stockfishWorker.postMessage("setoption name MultiPV value 1");
+              stockfishWorker.postMessage(position);
+              stockfishWorker.postMessage(text);
+              return;
+            }
+            phase = "maia";
+            candidates = [];
+            maiaPreference = Object.create(null);
+            const elo = maiaElo();
+            maiaWorker.postMessage(`setoption name UCI_LimitStrength value true`);
+            maiaWorker.postMessage(`setoption name UCI_Elo value ${elo}`);
+            maiaWorker.postMessage(`setoption name MultiPV value ${Math.max(2, Math.min(10, Number(cfg.hybridCandidates) || 5))}`);
+            maiaWorker.postMessage(position);
+            maiaWorker.postMessage(`go movetime ${Math.max(300, Math.min(1200, Number(cfg.think) || 800))}`);
+          }
+        },
+        terminate() { maiaWorker.terminate(); stockfishWorker.terminate(); }
+      };
+      maiaWorker.postMessage({
+        type: "init", modelBuf: modelBuffer, mjsUrl, wasmUrl, name: ENGINES[maiaId].label
+      }, [modelBuffer]);
+      sf.postMessage("uci");
+      setStatus(`Đang khởi động Hybrid: ${ENGINES[maiaId].label} + ${ENGINES[stockfishId].label}...`);
+    } catch (error) {
+      fallbackEngine(token, "hybrid", error && error.message ? error.message : "không khởi tạo được Hybrid");
     }
   }
 
@@ -2823,17 +3183,29 @@
     revokeEngineBlobs();
     ready = false;
     engineOptions = Object.create(null);
+    if (engine.kind === "maia" || engine.kind === "hybrid") {
+      const maiaId = engine.kind === "hybrid"
+        ? (ENGINES[cfg.hybridMaia] && ENGINES[cfg.hybridMaia].kind === "maia" ? cfg.hybridMaia : "maia5")
+        : engineId;
+      setStatus(`Đang kiểm tra model và bộ nhớ cục bộ cho ${engine.label}...`);
+      engineLoadTimer = setTimeout(() => {
+        if (token !== engineLoadToken || ready) return;
+        fallbackEngine(token, engineId, "quá 180 giây khởi tạo engine nâng cao; kiểm tra quyền tải và WebAssembly");
+      }, 180000);
+      prepareMaiaEngine(token, maiaId, engine.kind === "hybrid");
+      return;
+    }
     const isCached = !!engineCache[engineId];
-    setStatus(isCached ? `${engine.label} · đang khởi động từ cache...` : `${engine.label} · đang tải/đọc bộ đệm...`);
+    setStatus(`${engine.label} · đang kiểm tra IndexedDB/cache...`);
     engineLoadTimer = setTimeout(() => {
       if (token !== engineLoadToken || ready) return;
-      fallbackEngine(token, engineId, "quá thời gian chờ khởi động");
-    }, 30000);
+      fallbackEngine(token, engineId, "quá 60 giây chờ UCI handshake; kiểm tra quyền tải, WebAssembly hoặc Worker");
+    }, 60000);
     getCachedEngineAssets(
       engineId, engine,
       ({ jsText, wasmData }, source) => {
         if (token !== engineLoadToken) return;
-        if (source === "db") setStatus(`${engine.label} · khởi động từ IndexedDB...`);
+        if (source === "db") setStatus(`${engine.label} · đã đọc từ IndexedDB, đang khởi động Worker...`);
         spawnEngineWorker(token, engineId, jsText, wasmData);
       },
       (err) => {
@@ -2854,11 +3226,13 @@
     lastKey = ""; lastBoardRef = null; obsTarget = null;
     if (obs) { try { obs.disconnect(); } catch (e) {} obs = null; }
     turnOverride = null;
+    setOpeningBookActive(false);
     openingBookHistoryValid = false;
     boardState = { castle: { K: 1, Q: 1, k: 1, q: 1 }, prev: null, prevGrid: null, moveHistory: [], lastMove: null, count: 0, pawns: "", half: 0 };
-    aborted = false; cfg.enabled = true; save(); syncUI();
+    aborted = false; save(); syncUI();
     loadEngine(token, cfg.engineId);
   }
+  refreshMaiaDownloadButtons();
   loadEngine();
 
   function getBoard() {
@@ -3009,6 +3383,9 @@
       if (a.isMateLoss && b.isMateLoss) return (b.mateIn || 1) - (a.mateIn || 1);
       return b.rawCp - a.rawCp;
     });
+    if (allDedup.length > 1 && allDedup[0].winPct - allDedup[1].winPct > 20) {
+      allDedup[0].isGameChanging = true;
+    }
 
     const isCustomMode = cfg.speedProfile === "custom";
     const valid = (preserveEngineLines || isCustomMode)
@@ -3054,7 +3431,7 @@
 
   function revealResults(boardGrid, moves, isWhiteSide, statusText) {
     if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
-    if (!PageVisibility.isTabActive() || !cfg.enabled || aborted) return;
+    if (!cfg.enabled || aborted) return;
     bestMoves = moves;
     updateCoachCard(boardGrid, bestMoves[0] || null, isWhiteSide, false);
     draw();
@@ -3063,6 +3440,10 @@
 
   function onEngine(e) {
     const line = String(e.data);
+    if (/^info string Maia (?:init )?error/i.test(line)) {
+      fallbackEngine(engineLoadToken, cfg.engineId, line);
+      return;
+    }
     if (line.startsWith("option name ")) {
       const parsed = parseUciOption(line);
       if (parsed) engineOptions[parsed.name.toLowerCase()] = parsed;
@@ -3129,7 +3510,7 @@
         const readyCount = job.iterationPvs.filter(Boolean).length;
         if (readyCount < job.requiredPvs) return;
         job.pvs = job.iterationPvs.slice();
-        const canPublish = job.searchMode !== "depth" || depthNum >= job.targetDepth;
+        const canPublish = job.searchMode !== "depth" || depthNum >= job.suggestionDepth;
         if (canPublish && (job.searchMode === "depth" || depthNum >= 2)) {
           if (job.kind === "best") {
             bestMoves = sanitizeMoves(job.pvs, job.ctx.white, true);
@@ -3217,6 +3598,9 @@
       iterationPvs: [], iterationDepth: 0, requiredPvs,
       searchMode: depthSearch ? "depth" : "time",
       targetDepth: depthSearch ? eloP.effectiveDepth : 0,
+      suggestionDepth: depthSearch
+        ? ((cfg.engineId === "maia5" || cfg.engineId === "maia23") ? 1 : earlySuggestionDepth(eloP.effectiveDepth))
+        : 0,
       allowEarlyStop: kind !== "threat" && !depthSearch && eloP.allowEarlyStop && cfg.earlyStop,
       minStableDepth: policy.minDepth,
       stableDepthsRequired: policy.stableDepths,
@@ -3270,7 +3654,11 @@
     fab.classList.remove("think");
     if (!j || j.cancel) return;
     if (j.searchMode === "depth") {
-      j.pvs = j.iterationPvs.filter(item => item && item.depth >= j.targetDepth);
+      const targetPvs = j.iterationPvs.filter(item => item && item.depth >= j.targetDepth);
+      const suggestionPvs = j.iterationPvs.filter(item =>
+        item && item.depth >= (j.suggestionDepth || 1)
+      );
+      j.pvs = targetPvs.length > 0 ? targetPvs : suggestionPvs;
     }
     const board = getBoard();
     if (!board) return;
@@ -3725,12 +4113,13 @@
   let lastConflictSig = "";
   function getTurnState(board, b, playerWhite) {
     const mk = (turnWhite, source) => ({ isMyTurn: turnWhite === playerWhite, turnWhite, source });
+    const apiT = apiTurn(board, b);
+    if (apiT !== null) return mk(apiT, "api");
     const lm = boardState.lastMove;
     const deltaTurn = (lm && lm.place === b.place) ? !lm.isWhite : null;
     const mover = lastMoverFromHighlight(board, b);
     const hlTurn = mover ? (mover === "b") : null;
     const plyTurn = moveListTurn();
-    const apiT = apiTurn(board, b);
     const votes = [];
     if (deltaTurn !== null) votes.push(["delta", deltaTurn]);
     if (hlTurn !== null) votes.push(["highlight", hlTurn]);
@@ -3784,6 +4173,7 @@
     { col: "#84A59D", op: 0.52, w: 0.062, head: 0.20 }
   ];
   const THREAT_STYLE = { col: "#A63A3A", op: 0.85, w: 0.11, head: 0.32, dashed: true };
+  const COMBO_STYLE = { col: "#78E6E6", op: 0.92, w: 0.11, head: 0.32, dashed: true };
 
   function areCollinearRays(a1, b1, a2, b2) {
     const dx1 = b1.x - a1.x, dy1 = b1.y - a1.y;
@@ -3805,10 +4195,26 @@
         items.push({
           m: bestMoves[idx],
           st: MOVE_STYLES[idx] || MOVE_STYLES[MOVE_STYLES.length - 1],
-          lbl: `#${idx + 1} ${bestMoves[idx].scoreText}`,
+          lbl: openingBookActive
+            ? (bestMoves[idx].openingName || getOpeningLabel(bestMoves[idx]) || bestMoves[idx].scoreText)
+            : `#${idx + 1} ${bestMoves[idx].scoreText}`,
           idx
         });
       }
+    }
+    const comboPv = showB && bestMoves[0].isGameChanging && Array.isArray(bestMoves[0].pvLine)
+      ? bestMoves[0].pvLine[2]
+      : "";
+    const comboMove = typeof comboPv === "string"
+      ? comboPv.match(/^([a-h][1-8])([a-h][1-8])[qrbn]?$/)
+      : null;
+    if (comboMove) {
+      items.push({
+        m: { from: comboMove[1], to: comboMove[2] },
+        st: COMBO_STYLE,
+        lbl: "",
+        idx: 9
+      });
     }
     if (board && cfg.enabled && cfg.showThreat && threat) {
       const tLbl = threat.openingName
@@ -3823,7 +4229,7 @@
     const white = isWhite(board), r = board.getBoundingClientRect(), s = r.width / 8;
     const fadeFactor = (cfg.arrowFadeHover && boardHovered) ? 0.40 : 1.0;
     const allowRings = !!cfg.targetHighlight;
-    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}`).join(",");
+    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}`).join(",");
     if (sig === lastSig && svgEl) return;
     lastSig = sig;
     if (!svgEl) {
@@ -3946,15 +4352,16 @@
       syncUI();
       draw();
     }
-    if (!PageVisibility.isTabActive()) return setStatus(T().stTabPaused);
     const board = getBoard();
     if (!board) {
+      setOpeningBookActive(false);
       lastBoardRef = null;
       clearArrows();
       coachFloat.style.display = "none";
       return setStatus(T().stFindBoard);
     }
     if (board !== lastBoardRef) {
+      setOpeningBookActive(false);
       lastBoardRef = board;
       lastKey = "";
       bestMoves = [];
@@ -3969,10 +4376,14 @@
       attachObserver(board);
     }
     const b = readBoard(board);
-    if (b.count < 2) return setStatus(T().stWaitGame);
+    if (b.count < 2) {
+      setOpeningBookActive(false);
+      return setStatus(T().stWaitGame);
+    }
     const playerWhite = isWhite(board);
     observe(b, playerWhite);
     if (!cfg.enabled) {
+      setOpeningBookActive(false);
       coachFloat.style.display = "none";
       return setStatus(T().stOff);
     }
@@ -4001,6 +4412,7 @@
     if (!analyzeMySideOnly && !analyzeBothSides) {
       const oppBookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite);
       if (useOpeningBook && oppBookEntry) {
+        setOpeningBookActive(true);
         const rawOppList = Array.isArray(oppBookEntry) ? oppBookEntry : (oppBookEntry.moves || []);
         const oppPreds = sanitizeMoves(rawOppList, sideToMoveWhite);
         if (pendingMoveReview && pendingMoveReview.afterPlace === b.place) {
@@ -4019,10 +4431,13 @@
         updateCoachCard(b.g, null, playerWhite, true, oppPreds);
         const isVi = cfg.lang !== "en";
         const posOpName = oppBookEntry.posName ? (isVi ? oppBookEntry.posName.vi : oppBookEntry.posName.en) : "";
-        const predTxt = (isVi ? "Khai cuộc đối thủ: " : "Opponent opening: ") + (posOpName ? `[${posOpName}] ` : "") + oppPreds.slice(0, 3).map((mv, idx) => `#${idx + 1} ${mv.from}→${mv.to} (${mv.scoreText})`).join(", ");
+        const openingNames = [...new Set(oppPreds.slice(0, 3).map(getOpeningLabel).filter(Boolean))];
+        const predTxt = (isVi ? "Khai cuộc đối thủ: " : "Opponent opening: ") +
+          (posOpName ? `[${posOpName}] ` : "") + openingNames.join(", ");
         setStatus(predTxt);
         return;
       }
+      setOpeningBookActive(false);
       bestMoves = [];
       threat = null;
       draw();
@@ -4035,19 +4450,23 @@
 
     const bookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite);
     if (useOpeningBook && bookEntry) {
+      setOpeningBookActive(true);
       const rawBookList = Array.isArray(bookEntry) ? bookEntry : (bookEntry.moves || []);
       const posOpName = bookEntry.posName ? (cfg.lang === "en" ? bookEntry.posName.en : bookEntry.posName.vi) : "";
       const enrichedList = rawBookList.map(item => ({ ...item, posOpeningName: posOpName }));
       const bookMoves = sanitizeMoves(enrichedList, sideToMoveWhite);
       const posPrefix = posOpName ? `[${posOpName}] ` : "";
-      const bookStatus = `${T().stBook} ${posPrefix}` + bookMoves.map((mv, i) => `#${i + 1} ${mv.from}→${mv.to} (${mv.scoreText})`).join(" | ");
+      const openingNames = [...new Set(bookMoves.map(getOpeningLabel).filter(Boolean))];
+      const bookStatus = `${T().stBook} ${posPrefix}${openingNames.join(" | ")}`;
       threat = null;
       revealResults(b.g, bookMoves, sideToMoveWhite, bookStatus);
       return;
     }
 
+    setOpeningBookActive(false);
     cur = { place: b.place, g: b.g, cs, ep, half: halfMoves, white: sideToMoveWhite, playerWhite, isMyTurn: turn.isMyTurn, key };
     bestMoves = []; threat = null;
+    draw();
 
     if (force) {
       pendingThreatAfterBest = cfg.showThreat && cfg.speedProfile !== "bullet";
@@ -4104,8 +4523,7 @@
   attachMoveListObserver();
 
   document.addEventListener("visibilitychange", () => {
-    if (!PageVisibility.isTabActive()) stopJob();
-    else scheduleTick(120, false);
+    if (document.visibilityState === "visible") scheduleTick(120, false);
   });
 
   window.addEventListener("resize", () => {

@@ -13,7 +13,9 @@
 
 ## ✨ Key Features
 
-- **Engine 2.0:** Stockfish 19/18/10, Maia-3 5M/23M ONNX, and hybrid Stockfish/Maia controls.
+- **Engine 2.2:** Stockfish 19/18/10, Maia-3 5M/23M ONNX, and hybrid Stockfish/Maia controls, with suggestions appearing once the search reaches 10% of the configured depth.
+- **Advanced engine downloads:** Choose an engine from the always-visible engine panel; Maia downloads ask for confirmation and show whether each model is already cached. Allow the userscript manager's requested connections to Hugging Face and the listed engine/CDN hosts.
+- **Background tabs:** Analysis is no longer paused when the tab is hidden. Browser/OS background throttling can still delay timers or suspend a tab.
 - **TSV Opening Book:** Reads ECO/PGN lines from `a.tsv`–`e.tsv`, recommends continuations for either side, and falls back to engine analysis as soon as the played move leaves a recorded line. The datasets are cached locally after download.
 - **Oak Wood Study Interface:** Warm oak wood textures, recessed walnut controls, brushed brass accents, and an encapsulated Shadow DOM overlay that stays clean and non-intrusive.
 - **Interactive Bot-Mode Coach (`/play/computer`):** Explains *why* a move works in plain English or Vietnamese — highlighting central control, piece development, forks/double attacks, open files, king safety, and expected bot replies.
