@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.4
+// @version      2.5
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -34,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.4";
+    : "2.5";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -320,11 +320,15 @@
   let openingBookHistoryValid = false;
   let openingBookActive = false;
   let openingBookPlyCount = 0;
+  let openingBookLabels = [];
   let balanceBarReady = true;
 
   function setOpeningBookActive(active, plyCount = 0) {
     if (active && Number.isFinite(plyCount)) openingBookPlyCount = plyCount;
-    else if (!active) openingBookPlyCount = 0;
+    else if (!active) {
+      openingBookPlyCount = 0;
+      openingBookLabels = [];
+    }
     if (openingBookActive === active) return;
     openingBookActive = active;
     balanceBarReady = false;
@@ -4275,6 +4279,7 @@
   function draw() {
     const board = getBoard();
     const showB = board && cfg.enabled && cfg.showBest && bestMoves.length > 0;
+    const showBookLabel = board && cfg.enabled && openingBookActive && openingBookLabels.length > 0;
     const items = [];
     if (showB) {
       for (let idx = bestMoves.length - 1; idx >= 0; idx--) {
@@ -4306,14 +4311,15 @@
         : (threat.scoreText ? `${T().threatTag} (${threat.scoreText})` : T().threatTag);
       items.push({ m: threat, st: THREAT_STYLE, lbl: tLbl, idx: 9 });
     }
-    if (!items.length) {
+    if (!items.length && !showBookLabel) {
       if (svgEl) { svgEl.remove(); svgEl = null; lastSig = ""; }
       return;
     }
     const white = isWhite(board), r = board.getBoundingClientRect(), s = r.width / 8;
+    const bookLabelOffset = showBookLabel && r.top > 30 ? 26 : 0;
     const fadeFactor = (cfg.arrowFadeHover && boardHovered) ? 0.40 : 1.0;
     const allowRings = !!cfg.targetHighlight;
-    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}`).join(",");
+    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${openingBookLabels.join("|")}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}`).join(",");
     if (sig === lastSig && svgEl) return;
     lastSig = sig;
     if (!svgEl) {
@@ -4323,9 +4329,10 @@
     }
     svgEl.style.opacity = String(fadeFactor);
     svgEl.setAttribute("width", r.width);
-    svgEl.setAttribute("height", r.height);
+    svgEl.setAttribute("height", r.height + bookLabelOffset);
+    svgEl.setAttribute("viewBox", `0 ${bookLabelOffset ? -bookLabelOffset : 0} ${r.width} ${r.height + bookLabelOffset}`);
     svgEl.style.left = r.left + "px";
-    svgEl.style.top = r.top + "px";
+    svgEl.style.top = (r.top - bookLabelOffset) + "px";
     svgEl.innerHTML = "";
 
     const center = (q) => {
@@ -4415,6 +4422,43 @@
       }
       svgEl.appendChild(g);
     });
+    if (showBookLabel) {
+      const labelText = openingBookLabels.map((name) => name
+        .replace(/\bVariation\b/g, "Var.")
+        .replace(/\bDefense\b/g, "Def.")
+        .replace(/\bOpening\b/g, "Op.")
+      ).join(" · ");
+      const fontSize = Math.max(8, Math.min(11, s * 0.12));
+      const badgeWidth = Math.min(r.width - 12, Math.max(120, labelText.length * fontSize * 0.55 + 18));
+      const badgeHeight = Math.max(19, fontSize * 1.8);
+      const badgeX = (r.width - badgeWidth) / 2;
+      const badgeY = bookLabelOffset ? -bookLabelOffset + 3 : 3;
+      const badge = document.createElementNS(SVG_NS, "g");
+      badge.setAttribute("opacity", "0.94");
+      const rect = document.createElementNS(SVG_NS, "rect");
+      rect.setAttribute("x", badgeX);
+      rect.setAttribute("y", badgeY);
+      rect.setAttribute("width", badgeWidth);
+      rect.setAttribute("height", badgeHeight);
+      rect.setAttribute("rx", badgeHeight / 2);
+      rect.setAttribute("fill", "#2A1A10");
+      rect.setAttribute("stroke", "#E8C979");
+      rect.setAttribute("stroke-width", "1");
+      const text = document.createElementNS(SVG_NS, "text");
+      text.setAttribute("x", r.width / 2);
+      text.setAttribute("y", badgeY + badgeHeight * 0.65);
+      text.setAttribute("fill", "#F3E6C8");
+      text.setAttribute("font-size", `${fontSize}px`);
+      text.setAttribute("font-family", "system-ui,-apple-system,sans-serif");
+      text.setAttribute("font-weight", "700");
+      text.setAttribute("text-anchor", "middle");
+      text.setAttribute("textLength", String(Math.max(20, badgeWidth - 16)));
+      text.setAttribute("lengthAdjust", "spacingAndGlyphs");
+      text.textContent = labelText;
+      badge.appendChild(rect);
+      badge.appendChild(text);
+      svgEl.appendChild(badge);
+    }
   }
 
   let tickTimer = null;
@@ -4533,11 +4577,12 @@
         threat = (oppPreds[0] && cfg.showThreat)
           ? { from: oppPreds[0].from, to: oppPreds[0].to, scoreText: oppPreds[0].scoreText, openingName: oppPreds[0].openingName }
           : null;
-        draw();
-        updateCoachCard(b.g, null, playerWhite, true, oppPreds);
         const isVi = cfg.lang !== "en";
         const isVariation = openingBookPlyCount >= 6;
         const openingNames = getOpeningPhaseNames(oppPreds);
+        openingBookLabels = openingNames;
+        draw();
+        updateCoachCard(b.g, null, playerWhite, true, oppPreds);
         const predTxt = `${isVi
           ? (isVariation ? "Biến khai cuộc đối thủ: " : "Khai cuộc đối thủ: ")
           : (isVariation ? "Opponent variation: " : "Opponent opening: ")}${openingNames.join(", ")}`;
@@ -4565,6 +4610,7 @@
       const isVi = cfg.lang !== "en";
       const isVariation = openingBookPlyCount >= 6;
       const openingNames = getOpeningPhaseNames(bookMoves);
+      openingBookLabels = openingNames;
       const bookStatus = `${isVi
         ? (isVariation ? "Biến khai cuộc: " : "Khai cuộc: ")
         : (isVariation ? "Opening variation: " : "Opening: ")}${openingNames.join(" | ")}`;
