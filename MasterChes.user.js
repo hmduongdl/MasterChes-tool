@@ -10,7 +10,7 @@
 // @match        https://chess.com/play/computer*
 // @match        https://www.chess.com/puzzles*
 // @match        https://chess.com/puzzles*
-// @match        https://lichess.org/*
+// @match        https://lichess.org/game/*
 // @updateURL    https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @downloadURL  https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js
 // @run-at       document-end
