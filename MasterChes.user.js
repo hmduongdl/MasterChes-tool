@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.3
+// @version      2.4
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -34,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.3";
+    : "2.4";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -300,15 +300,31 @@
     return (cfg.lang === "en" ? mv.nameEn : mv.nameVi) || mv.openingName || "";
   }
 
+  function getOpeningPhaseLabel(label, plyCount = openingBookActive ? openingBookPlyCount : boardState.moveHistory.length) {
+    const name = String(label || "").trim();
+    const separator = name.indexOf(":");
+    if (separator < 0) return name;
+    const opening = name.slice(0, separator).trim();
+    const variation = name.slice(separator + 1).trim();
+    return plyCount >= 6 && variation ? variation : opening;
+  }
+
+  function getOpeningPhaseNames(moves, plyCount = openingBookActive ? openingBookPlyCount : boardState.moveHistory.length) {
+    return [...new Set(moves.map((move) => getOpeningPhaseLabel(getOpeningLabel(move), plyCount)).filter(Boolean))].slice(0, 3);
+  }
+
   const OPENING_BOOK_FILES = ["a.tsv", "b.tsv", "c.tsv", "d.tsv", "e.tsv"];
   const OPENING_BOOK_CACHE_PREFIX = "masterches_opening_book_v1_";
   let openingBookTree = null;
   let openingBookState = "loading";
   let openingBookHistoryValid = false;
   let openingBookActive = false;
+  let openingBookPlyCount = 0;
   let balanceBarReady = true;
 
-  function setOpeningBookActive(active) {
+  function setOpeningBookActive(active, plyCount = 0) {
+    if (active && Number.isFinite(plyCount)) openingBookPlyCount = plyCount;
+    else if (!active) openingBookPlyCount = 0;
     if (openingBookActive === active) return;
     openingBookActive = active;
     balanceBarReady = false;
@@ -331,6 +347,34 @@
       castle: "KQkq",
       ep: "-"
     };
+  }
+
+  function openingPositionKey(position) {
+    const placement = position.board.map((rank) => {
+      let empty = 0, text = "";
+      rank.forEach((piece) => {
+        if (!piece) empty++;
+        else {
+          if (empty) text += empty;
+          text += piece;
+          empty = 0;
+        }
+      });
+      if (empty) text += empty;
+      return text;
+    }).join("/");
+    let ep = position.ep || "-";
+    if (ep !== "-") {
+      const targetCol = ep.charCodeAt(0) - 97;
+      const targetRow = 8 - Number(ep[1]);
+      const pawnRow = targetRow + (position.white ? 1 : -1);
+      const pawn = position.white ? "P" : "p";
+      const canCapture = [targetCol - 1, targetCol + 1].some((col) =>
+        col >= 0 && col < 8 && position.board[pawnRow] && position.board[pawnRow][col] === pawn
+      );
+      if (!canCapture) ep = "-";
+    }
+    return `${placement} ${position.white ? "w" : "b"} ${position.castle || "-"} ${ep}`;
   }
 
   function openingSquareAttacked(board, row, col, byWhite) {
@@ -481,6 +525,7 @@
     const tokens = clean.replace(/\d+\.(?:\.\.)?/g, " ").split(/\s+/).filter(Boolean);
     const position = createOpeningPosition();
     const moves = [];
+    const positions = [openingPositionKey(position)];
     for (const token of tokens) {
       if (/^(?:1-0|0-1|1\/2-1\/2|\*)$/.test(token)) break;
       const move = applyOpeningSan(position, token);
@@ -490,29 +535,39 @@
       position.white = move.position.white;
       position.castle = move.position.castle;
       position.ep = move.position.ep;
+      positions.push(openingPositionKey(position));
     }
-    return moves.length ? moves : null;
+    return moves.length ? { moves, positions } : null;
   }
 
   function addOpeningPgn(tree, eco, name, pgn) {
-    const moves = parseOpeningPgn(pgn);
-    if (!moves) return false;
+    const parsed = parseOpeningPgn(pgn);
+    if (!parsed) return false;
     let node = tree;
-    for (const uci of moves) {
-      if (!node.moves[uci]) node.moves[uci] = { count: 0, labels: Object.create(null), eco };
-      const choice = node.moves[uci];
-      choice.count++;
-      choice.labels[name] = (choice.labels[name] || 0) + 1;
-      node.names[name] = (node.names[name] || 0) + 1;
+    for (let i = 0; i < parsed.moves.length; i++) {
+      const uci = parsed.moves[i];
+      node.plyCount = i;
+      const positionNode = tree.byPosition[parsed.positions[i]] ||
+        (tree.byPosition[parsed.positions[i]] = {
+          moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: i % 2 === 0, plyCount: i
+        });
+      positionNode.plyCount = Math.max(positionNode.plyCount, i);
+      [node, positionNode].forEach((current) => {
+        if (!current.moves[uci]) current.moves[uci] = { count: 0, labels: Object.create(null), eco };
+        const choice = current.moves[uci];
+        choice.count++;
+        choice.labels[name] = (choice.labels[name] || 0) + 1;
+        current.names[name] = (current.names[name] || 0) + 1;
+      });
       node = node.children[uci] || (node.children[uci] = {
-        moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: !node.white
+        moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: !node.white, plyCount: i + 1
       });
     }
     return true;
   }
 
   function buildOpeningBook(texts) {
-    const tree = { moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: true };
+    const tree = { moves: Object.create(null), children: Object.create(null), names: Object.create(null), white: true, plyCount: 0, byPosition: Object.create(null) };
     let parsedRows = 0, invalidRows = 0;
     for (const text of texts) {
       const lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -597,15 +652,20 @@
     });
   }
 
-  function findOpeningBookEntry(moveHistory, sideToMoveWhite) {
-    if (openingBookState !== "ready" || !openingBookTree || !openingBookHistoryValid) return null;
-    let node = openingBookTree;
-    for (const move of moveHistory) {
-      const uci = `${move.from}${move.to}${move.promo || ""}`;
-      node = node.children[uci];
-      if (!node) return null;
+  function findOpeningBookEntry(moveHistory, sideToMoveWhite, positionKey) {
+    if (openingBookState !== "ready" || !openingBookTree) return null;
+    let node;
+    if (openingBookHistoryValid) {
+      node = openingBookTree;
+      for (const move of moveHistory) {
+        const uci = `${move.from}${move.to}${move.promo || ""}`;
+        node = node.children[uci];
+        if (!node) return null;
+      }
+    } else {
+      node = openingBookTree.byPosition[positionKey];
     }
-    if (node.white !== sideToMoveWhite) return null;
+    if (!node || node.white !== sideToMoveWhite) return null;
     const moves = Object.entries(node.moves).map(([uci, choice]) => {
       const label = Object.entries(choice.labels).sort((a, b) => b[1] - a[1])[0];
       return {
@@ -624,7 +684,7 @@
     if (!moves.length) return null;
     const label = Object.entries(node.names).sort((a, b) => b[1] - a[1])[0];
     const posName = label ? { vi: label[0], en: label[0] } : null;
-    return { moves, posName };
+    return { moves, posName, plyCount: node.plyCount };
   }
 
   loadOpeningBook();
@@ -2468,7 +2528,7 @@
     }
   }
 
-  function updateCoachCard(boardGrid, move, isWhiteSide, isWaitingTurn, oppPredictions = null) {
+  function updateCoachCard(boardGrid, move, isWhiteSide, isWaitingTurn, oppPredictions = null, bookMoves = null) {
     if (!cfg.coachMode || !cfg.enabled) {
       coachFloat.style.display = "none";
       return;
@@ -2486,14 +2546,17 @@
       coachDot.style.boxShadow = "0 0 6px #D98E2B";
       coachTitle.textContent = lastStr;
       if (Array.isArray(oppPredictions) && oppPredictions.length > 0) {
+        const openingNames = openingBookActive ? getOpeningPhaseNames(oppPredictions) : [];
         coachBody.textContent = openingBookActive
-          ? (isVi ? "Các khai cuộc có thể tiếp diễn:" : "Opening continuations:")
+        ? (openingBookPlyCount >= 6
+            ? (isVi ? "Các biến khai cuộc:" : "Opening variations:")
+            : `${isVi ? "Khai cuộc:" : "Opening:"} ${openingNames[0] || ""}`)
           : isVi ? "Dự đoán các nước đáp trả tiếp theo của đối thủ:"
             : "Predicted next moves for opponent:";
         if (openingBookActive) {
-          coachList.replaceChildren(...oppPredictions.slice(0, 3).map((pm) => {
+          coachList.replaceChildren(...openingNames.slice(0, 3).map((name) => {
             const item = document.createElement("li");
-            item.textContent = getOpeningLabel(pm) || pm.openingName || "";
+            item.textContent = name;
             return item;
           }));
           return;
@@ -2529,14 +2592,33 @@
       coachDot.style.boxShadow = "0 0 6px #5BB97A";
     }
     const isVi = cfg.lang !== "en";
-    const prefix = move.openingName
-      ? (isVi ? "Khai cuộc:" : "Opening:")
+    const openingName = openingBookActive
+      ? getOpeningPhaseLabel(move.openingName)
+      : move.openingName;
+    const prefix = openingName
+      ? (openingBookActive && openingBookPlyCount >= 6
+        ? (isVi ? "Biến:" : "Variation:")
+        : (isVi ? "Khai cuộc:" : "Opening:"))
       : (move.isMateWin ? T().coachMatePrefix : (move.isDesperate ? T().coachSurvivePrefix : T().coachBestPrefix));
-    coachTitle.textContent = move.openingName
-      ? `${prefix} ${move.openingName} (${move.from} → ${move.to})`
+    coachTitle.textContent = openingName
+      ? `${prefix} ${openingName} (${move.from} → ${move.to})`
       : `${prefix} ${move.from} → ${move.to} (${move.scoreText})`;
+    if (openingBookActive && Array.isArray(bookMoves)) {
+      coachBody.textContent = openingBookPlyCount >= 6
+        ? (isVi ? "Các biến thể trong sách khai cuộc:" : "Book opening variations:")
+        : (isVi ? "Các khai cuộc trong sách:" : "Book openings:");
+      coachList.replaceChildren(...getOpeningPhaseNames(bookMoves).map((name) => {
+        const item = document.createElement("li");
+        item.textContent = name;
+        return item;
+      }));
+      return;
+    }
     const info = buildCoachExplanation(boardGrid, move, isWhiteSide);
-    const posBadge = move.posOpeningName ? (isVi ? ` [Thế cờ: ${move.posOpeningName}]` : ` [Position: ${move.posOpeningName}]`) : "";
+    const posOpeningName = openingBookActive
+      ? getOpeningPhaseLabel(move.posOpeningName)
+      : move.posOpeningName;
+    const posBadge = posOpeningName ? (isVi ? ` [Thế cờ: ${posOpeningName}]` : ` [Position: ${posOpeningName}]`) : "";
     coachBody.textContent = `${T().coachTurnPrefix} ${info.headline}.${posBadge}`;
     const reasons = move.isDesperate ? info.reasons.concat([T().coachWarnTip]) : info.reasons;
     const reviewText = getMoveReviewText(lastMoveReview);
@@ -3433,11 +3515,11 @@
     return finalMoves;
   }
 
-  function revealResults(boardGrid, moves, isWhiteSide, statusText) {
+  function revealResults(boardGrid, moves, isWhiteSide, statusText, bookMoves = null) {
     if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
     if (!cfg.enabled || aborted) return;
     bestMoves = moves;
-    updateCoachCard(boardGrid, bestMoves[0] || null, isWhiteSide, false);
+    updateCoachCard(boardGrid, bestMoves[0] || null, isWhiteSide, false, null, bookMoves);
     draw();
     if (statusText) setStatus(statusText);
   }
@@ -4199,9 +4281,7 @@
         items.push({
           m: bestMoves[idx],
           st: MOVE_STYLES[idx] || MOVE_STYLES[MOVE_STYLES.length - 1],
-          lbl: openingBookActive
-            ? (bestMoves[idx].openingName || getOpeningLabel(bestMoves[idx]) || bestMoves[idx].scoreText)
-            : `#${idx + 1} ${bestMoves[idx].scoreText}`,
+          lbl: openingBookActive ? "" : `#${idx + 1} ${bestMoves[idx].scoreText}`,
           idx
         });
       }
@@ -4222,7 +4302,7 @@
     }
     if (board && cfg.enabled && cfg.showThreat && threat) {
       const tLbl = threat.openingName
-        ? threat.openingName
+        ? (openingBookActive ? getOpeningPhaseLabel(threat.openingName) : threat.openingName)
         : (threat.scoreText ? `${T().threatTag} (${threat.scoreText})` : T().threatTag);
       items.push({ m: threat, st: THREAT_STYLE, lbl: tLbl, idx: 9 });
     }
@@ -4407,16 +4487,38 @@
     const c = boardState.castle;
     const cs = bridgeMatch ? bridgeFen.castle : (((c.K ? "K" : "") + (c.Q ? "Q" : "") + (c.k ? "k" : "") + (c.q ? "q" : "")) || "-");
     const ep = bridgeMatch ? bridgeFen.ep : epSquare(board, b, sideToMoveWhite);
+    const openingPositionKeyNow = `${b.place} ${sideToMoveWhite ? "w" : "b"} ${cs} ${ep}`;
     const halfMoves = (bridgeMatch && bridgeFen.half !== null) ? bridgeFen.half : boardState.half;
     const modeTag = analyzeMySideOnly ? "mine" : (analyzeBothSides ? "both" : "opp_pred");
     const key = `${b.place}|${modeTag}|${sideToMoveWhite ? "w" : "b"}|${cs}|${ep}|m${cfg.maxMoves}|pv${cfg.multiPV}|d${cfg.maxDepth}|t${cfg.think}|h${cfg.hashMb}|th${cfg.threads}|eng${cfg.engineId}|elo${cfg.limitEngineElo ? cfg.targetElo : "max"}`;
     if (!force && key === lastKey) return;
     lastKey = key;
 
+    if (useOpeningBook && b.place === START_FEN && boardState.moveHistory.length === 0 && turn.turnWhite) {
+      setOpeningBookActive(true);
+      bestMoves = [];
+      threat = null;
+      draw();
+      if (cfg.coachMode && cfg.enabled) {
+        coachFloat.style.display = "flex";
+        coachDot.style.background = "#D98E2B";
+        coachDot.style.boxShadow = "0 0 6px #D98E2B";
+        coachTitle.textContent = cfg.lang === "en" ? "Opening starts with White" : "Khai cuộc bắt đầu với Trắng";
+        coachBody.textContent = cfg.lang === "en"
+          ? "Play White's first move to start opening-book suggestions."
+          : "Hãy đi nước đầu tiên của Trắng để bắt đầu gợi ý từ sách khai cuộc.";
+        coachList.replaceChildren();
+      }
+      setStatus(cfg.lang === "en"
+        ? "Opening book starts after White's first move."
+        : "Sách khai cuộc bắt đầu sau nước đầu tiên của Trắng.");
+      return;
+    }
+
     if (!analyzeMySideOnly && !analyzeBothSides) {
-      const oppBookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite);
+      const oppBookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite, openingPositionKeyNow);
       if (useOpeningBook && oppBookEntry) {
-        setOpeningBookActive(true);
+        setOpeningBookActive(true, oppBookEntry.plyCount);
         const rawOppList = Array.isArray(oppBookEntry) ? oppBookEntry : (oppBookEntry.moves || []);
         const oppPreds = sanitizeMoves(rawOppList, sideToMoveWhite);
         if (pendingMoveReview && pendingMoveReview.afterPlace === b.place) {
@@ -4434,10 +4536,11 @@
         draw();
         updateCoachCard(b.g, null, playerWhite, true, oppPreds);
         const isVi = cfg.lang !== "en";
-        const posOpName = oppBookEntry.posName ? (isVi ? oppBookEntry.posName.vi : oppBookEntry.posName.en) : "";
-        const openingNames = [...new Set(oppPreds.slice(0, 3).map(getOpeningLabel).filter(Boolean))];
-        const predTxt = (isVi ? "Khai cuộc đối thủ: " : "Opponent opening: ") +
-          (posOpName ? `[${posOpName}] ` : "") + openingNames.join(", ");
+        const isVariation = openingBookPlyCount >= 6;
+        const openingNames = getOpeningPhaseNames(oppPreds);
+        const predTxt = `${isVi
+          ? (isVariation ? "Biến khai cuộc đối thủ: " : "Khai cuộc đối thủ: ")
+          : (isVariation ? "Opponent variation: " : "Opponent opening: ")}${openingNames.join(", ")}`;
         setStatus(predTxt);
         return;
       }
@@ -4452,18 +4555,21 @@
       return;
     }
 
-    const bookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite);
+    const bookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite, openingPositionKeyNow);
     if (useOpeningBook && bookEntry) {
-      setOpeningBookActive(true);
+      setOpeningBookActive(true, bookEntry.plyCount);
       const rawBookList = Array.isArray(bookEntry) ? bookEntry : (bookEntry.moves || []);
       const posOpName = bookEntry.posName ? (cfg.lang === "en" ? bookEntry.posName.en : bookEntry.posName.vi) : "";
       const enrichedList = rawBookList.map(item => ({ ...item, posOpeningName: posOpName }));
       const bookMoves = sanitizeMoves(enrichedList, sideToMoveWhite);
-      const posPrefix = posOpName ? `[${posOpName}] ` : "";
-      const openingNames = [...new Set(bookMoves.map(getOpeningLabel).filter(Boolean))];
-      const bookStatus = `${T().stBook} ${posPrefix}${openingNames.join(" | ")}`;
+      const isVi = cfg.lang !== "en";
+      const isVariation = openingBookPlyCount >= 6;
+      const openingNames = getOpeningPhaseNames(bookMoves);
+      const bookStatus = `${isVi
+        ? (isVariation ? "Biến khai cuộc: " : "Khai cuộc: ")
+        : (isVariation ? "Opening variation: " : "Opening: ")}${openingNames.join(" | ")}`;
       threat = null;
-      revealResults(b.g, bookMoves, sideToMoveWhite, bookStatus);
+      revealResults(b.g, bookMoves, sideToMoveWhite, bookStatus, bookMoves);
       return;
     }
 
