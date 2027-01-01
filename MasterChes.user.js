@@ -32,6 +32,11 @@
 (function () {
   "use strict";
 
+  function isChessAnalysisPage() {
+    return /(^|\.)chess\.com$/i.test(location.hostname) &&
+      /^\/analysis(?:\/|$)/i.test(location.pathname);
+  }
+
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
     : "3.2";
@@ -4316,6 +4321,7 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   let svgEl = null, lastSig = "";
+  // Width, opacity, and head size are board-square proportions for responsive rendering.
   const MOVE_STYLES = [
     { col: "#22C55E", op: 0.94, w: 0.17, head: 0.40 },
     { col: "#3B82F6", op: 0.85, w: 0.135, head: 0.34 },
@@ -4328,10 +4334,12 @@
     { col: "#6366F1", op: 0.58, w: 0.075, head: 0.21 },
     { col: "#94A3B8", op: 0.55, w: 0.072, head: 0.20 }
   ];
+  // Dashed lines distinguish threats and combo continuations; review uses a solid warning red.
   const THREAT_STYLE = { col: "#F43F5E", op: 0.88, w: 0.085, head: 0.30, dashed: true };
   const REVIEW_STYLE = { col: "#EF4444", op: 0.98, w: 0.155, head: 0.38 };
   const COMBO_STYLE = { col: "#67E8F9", op: 0.92, w: 0.085, head: 0.30, dashed: true };
 
+  // Creates SVG nodes consistently and converts numeric attribute values to strings.
   function appendSvgElement(parent, tag, attributes) {
     const element = document.createElementNS(SVG_NS, tag);
     for (const [name, value] of Object.entries(attributes)) {
@@ -4341,6 +4349,7 @@
     return element;
   }
 
+  // Detects overlapping rays so their arrows can be shifted into separate lanes.
   function areCollinearRays(a1, b1, a2, b2) {
     const dx1 = b1.x - a1.x, dy1 = b1.y - a1.y;
     const dx2 = b2.x - a2.x, dy2 = b2.y - a2.y;
@@ -4352,11 +4361,12 @@
     return cross < 4;
   }
 
-  function draw() {
-    const board = getBoard();
-    const showB = board && cfg.enabled && cfg.showBest && bestMoves.length > 0;
+  // Builds the render list while preserving the current ordering and label sources.
+  function getArrowItems(board) {
+    const showBest = board && cfg.enabled && cfg.showBest && bestMoves.length > 0;
     const items = [];
-    if (showB) {
+
+    if (showBest) {
       for (let idx = bestMoves.length - 1; idx >= 0; idx--) {
         items.push({
           m: bestMoves[idx],
@@ -4368,12 +4378,14 @@
         });
       }
     }
-    const comboPv = showB && bestMoves[0].isGameChanging && Array.isArray(bestMoves[0].pvLine)
+
+    const comboPv = showBest && bestMoves[0].isGameChanging && Array.isArray(bestMoves[0].pvLine)
       ? bestMoves[0].pvLine[2]
       : "";
     const comboMove = typeof comboPv === "string"
       ? comboPv.match(/^([a-h][1-8])([a-h][1-8])[qrbn]?$/)
       : null;
+
     if (comboMove) {
       items.push({
         m: { from: comboMove[1], to: comboMove[2] },
@@ -4382,218 +4394,339 @@
         idx: 9
       });
     }
+
     if (board && cfg.enabled && (cfg.showThreat || openingBookActive) && threat) {
-      const tLbl = threat.openingName
+      const label = threat.openingName
         ? (openingBookActive ? getCompactOpeningLabel({ openingName: threat.openingName }) : threat.openingName)
         : (threat.scoreText ? `${T().threatTag} (${threat.scoreText})` : T().threatTag);
-      items.push({ m: threat, st: THREAT_STYLE, lbl: tLbl, idx: 9 });
+      items.push({ m: threat, st: THREAT_STYLE, lbl: label, idx: 9 });
     }
+
     if (board && cfg.enabled && reviewArrow) {
       const gradeLabel = reviewArrow.grade === "checkmate" ? (cfg.lang !== "en" ? "CHIẾU HẾT" : "MATE")
         : reviewArrow.grade === "check" ? (cfg.lang !== "en" ? "CHIẾU" : "CHECK")
           : reviewArrow.grade === "blunder" ? "BLUNDER" : (reviewArrow.grade === "mistake" ? "MISTAKE" : "INACCURACY");
-      items.push({ m: reviewArrow, st: REVIEW_STYLE, lbl: cfg.showScoreTag ? `! ${gradeLabel}` : "", idx: 10 });
+      items.push({
+        m: reviewArrow,
+        st: REVIEW_STYLE,
+        lbl: cfg.showScoreTag ? `! ${gradeLabel}` : "",
+        idx: 10
+      });
     }
-    if (!items.length) {
-      if (svgEl) { svgEl.remove(); svgEl = null; lastSig = ""; }
+
+    return { showBest, items };
+  }
+
+  // Maps a chess square to its pixel center, accounting for board orientation.
+  function getSquareCenter(square, whiteAtBottom, squareSize) {
+    const file = square.charCodeAt(0) - 97;
+    const rank = Number(square[1]) - 1;
+    return {
+      x: (whiteAtBottom ? file : 7 - file) * squareSize + squareSize / 2,
+      y: (whiteAtBottom ? 7 - rank : rank) * squareSize + squareSize / 2
+    };
+  }
+
+  // Adds subtle source/destination marks for the first engine recommendation.
+  function drawBestMoveMarks(overlay, bestMove, getCenter, squareSize) {
+    const markSquare = (square, fillOpacity) => {
+      const center = getCenter(square);
+      const size = squareSize * 0.90;
+      appendSvgElement(overlay, "rect", {
+        x: center.x - size / 2,
+        y: center.y - size / 2,
+        width: size,
+        height: size,
+        rx: squareSize * 0.16,
+        fill: MOVE_STYLES[0].col,
+        "fill-opacity": fillOpacity,
+        stroke: MOVE_STYLES[0].col,
+        "stroke-width": Math.max(2, squareSize * 0.035)
+      });
+    };
+
+    markSquare(bestMove.from, 0.08);
+    // The destination uses a stronger fill so the suggested landing square is clearer.
+    markSquare(bestMove.to, 0.24);
+  }
+
+  // Separates nearly identical moves; index 9 is reserved for threat/combo arrows.
+  function assignArrowLanes(items, getCenter, squareSize) {
+    const arrows = items.map(item => ({
+      ...item,
+      a: getCenter(item.m.from),
+      b: getCenter(item.m.to),
+      laneOffset: 0
+    }));
+
+    for (let i = 0; i < arrows.length; i++) {
+      let groupIndex = 0;
+      for (let j = 0; j < arrows.length; j++) {
+        if (i === j) continue;
+        if (!areCollinearRays(arrows[i].a, arrows[i].b, arrows[j].a, arrows[j].b)) continue;
+
+        if (arrows[i].idx === 9) groupIndex = 1.4;
+        else if (arrows[i].idx > 0) {
+          groupIndex = (arrows[i].idx % 2 === 1 ? -1 : 1) * Math.ceil(arrows[i].idx / 2) * 0.85;
+        }
+      }
+      arrows[i].laneOffset = groupIndex * squareSize * 0.16;
+    }
+
+    return arrows;
+  }
+
+  // Calculates the arrow axis, lane shift, and tip coordinates once per move.
+  function getArrowGeometry(a, b, laneOffset, squareSize, style) {
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const ux = (b.x - a.x) / length, uy = (b.y - a.y) / length;
+    const px = -uy, py = ux;
+    const ax = a.x + px * laneOffset, ay = a.y + py * laneOffset;
+    const bxEnd = b.x + px * laneOffset, byEnd = b.y + py * laneOffset;
+    const head = squareSize * style.head;
+
+    return {
+      ux, uy, px, py, bxEnd, byEnd, head,
+      bx: bxEnd - ux * head * 0.78,
+      by: byEnd - uy * head * 0.78,
+      sx: ax + ux * squareSize * 0.22,
+      sy: ay + uy * squareSize * 0.22
+    };
+  }
+
+  // Draws either the solid recommendation silhouette or outlined dashed arrows.
+  function drawArrowBody(group, geometry, style, squareSize) {
+    const { ux, uy, px, py, bxEnd, byEnd, head, bx, by, sx, sy } = geometry;
+    const strokeWidth = squareSize * style.w;
+    const edge = "rgba(8,12,20,0.55)";
+    const edgeWidth = Math.max(1.5, squareSize * 0.028);
+    // Express a point by its distance back from the tip and its lateral offset.
+    const point = (back, side) =>
+      `${bxEnd - ux * back + px * side},${byEnd - uy * back + py * side}`;
+
+    if (style.dashed) {
+      // A dark under-stroke keeps threat and combo arrows visible on light squares.
+      const line = {
+        x1: sx,
+        y1: sy,
+        x2: bx,
+        y2: by,
+        "stroke-linecap": "round",
+        "stroke-dasharray": `${squareSize * 0.11} ${squareSize * 0.13}`
+      };
+      appendSvgElement(group, "line", { ...line, stroke: edge, "stroke-width": strokeWidth + edgeWidth });
+      appendSvgElement(group, "line", { ...line, stroke: style.col, "stroke-width": strokeWidth });
+      appendSvgElement(group, "path", {
+        d: `M${point(0, 0)} L${point(head, head * 0.52)} L${point(head * 0.72, 0)} L${point(head, -head * 0.52)} Z`,
+        fill: style.col,
+        stroke: edge,
+        "stroke-width": edgeWidth,
+        "stroke-linejoin": "round",
+        "paint-order": "stroke"
+      });
       return;
     }
-    const white = isWhite(board), r = board.getBoundingClientRect(), s = r.width / 8;
-    const fadeFactor = (cfg.arrowFadeHover && boardHovered) ? 0.40 : 1.0;
-    const allowRings = !!cfg.targetHighlight;
-    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${openingBookLabels.join("|")}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}${x.st.col}`).join(",");
-    if (sig === lastSig && svgEl) return;
-    lastSig = sig;
+
+    // A single tapered path makes solid recommendations read as one continuous arrow.
+    const tail = strokeWidth * 0.22, neck = strokeWidth * 0.5, wing = head * 0.54;
+    appendSvgElement(group, "path", {
+      d: `M${sx + px * tail},${sy + py * tail}` +
+        ` L${point(head * 0.80, neck)} L${point(head, wing)} L${point(0, 0)}` +
+        ` L${point(head, -wing)} L${point(head * 0.80, -neck)}` +
+        ` L${sx - px * tail},${sy - py * tail}` +
+        ` Q${sx - ux * tail * 2},${sy - uy * tail * 2} ${sx + px * tail},${sy + py * tail} Z`,
+      fill: style.col,
+      stroke: edge,
+      "stroke-width": edgeWidth,
+      "stroke-linejoin": "round",
+      "paint-order": "stroke"
+    });
+  }
+
+  // Estimates a compact badge size while retaining the existing truncation rules.
+  function getArrowLabelMetrics(label, isOpeningTag, squareSize) {
+    const fontSize = isOpeningTag ? Math.max(8, Math.min(11, squareSize * 0.105)) : squareSize * 0.13;
+    const maxWidth = isOpeningTag ? squareSize * 2.15 : squareSize * 1.75;
+    const displayLabel = String(label).length > (isOpeningTag ? 23 : 16)
+      ? String(label).slice(0, isOpeningTag ? 21 : 14) + "…"
+      : String(label);
+    const dotWidth = fontSize * 1.1;
+    const textWidth = displayLabel.length * fontSize * 0.57;
+    const width = Math.min(maxWidth, Math.max(squareSize * 0.52, textWidth + dotWidth + 12));
+    const height = isOpeningTag ? Math.max(17, fontSize * 1.75) : squareSize * 0.23;
+
+    return { fontSize, displayLabel, dotWidth, textWidth, width, height };
+  }
+
+  // Creates the padded rectangle used to prevent neighboring labels from colliding.
+  function getTagBox(x, y, width, height) {
+    return { x: x - width / 2 - 3, y: y - height / 2 - 3, w: width + 6, h: height + 6 };
+  }
+
+  // Uses padded boxes rather than visible badge bounds to leave a small visual gap.
+  function overlapsTagBox(box, placedBoxes) {
+    return placedBoxes.some(other =>
+      box.x < other.x + other.w && box.x + box.w > other.x &&
+      box.y < other.y + other.h && box.y + box.h > other.y
+    );
+  }
+
+  // Finds an in-bounds label position, preferring nearby gaps before a board-grid fallback.
+  function findArrowLabelPosition(baseX, baseY, metrics, geometry, boardRect, squareSize, placedBoxes) {
+    const { width, height } = metrics;
+    const { ux, uy, px, py } = geometry;
+    const candidates = [
+      [px * squareSize * 0.42, py * squareSize * 0.42],
+      [-px * squareSize * 0.42, -py * squareSize * 0.42],
+      [-ux * squareSize * 0.58, -uy * squareSize * 0.58],
+      [ux * squareSize * 0.48, uy * squareSize * 0.48],
+      [px * squareSize * 0.78 - ux * squareSize * 0.30, py * squareSize * 0.78 - uy * squareSize * 0.30],
+      [-px * squareSize * 0.78 - ux * squareSize * 0.30, -py * squareSize * 0.78 - uy * squareSize * 0.30],
+      [0, -squareSize * 0.72],
+      [0, squareSize * 0.72]
+    ];
+
+    // Test nearby positions first to keep each badge visually associated with its arrow.
+    for (const [offsetX, offsetY] of candidates) {
+      const x = Math.max(width / 2 + 3, Math.min(boardRect.width - width / 2 - 3, baseX + offsetX));
+      const y = Math.max(height / 2 + 3, Math.min(boardRect.height - height / 2 - 3, baseY + offsetY));
+      const box = getTagBox(x, y, width, height);
+      if (!overlapsTagBox(box, placedBoxes)) return { x, y, box };
+    }
+
+    // Try a coarse board grid when labels cluster around the same destination square.
+    const stepX = width + 10, stepY = height + 10;
+    for (let y = height / 2 + 5; y <= boardRect.height - height / 2 - 5; y += stepY) {
+      for (let x = width / 2 + 5; x <= boardRect.width - width / 2 - 5; x += stepX) {
+        const box = getTagBox(x, y, width, height);
+        if (!overlapsTagBox(box, placedBoxes)) return { x, y, box };
+      }
+    }
+
+    // If the board is too crowded, keep the label in bounds even if it must overlap.
+    const x = Math.max(width / 2 + 3, Math.min(boardRect.width - width / 2 - 3, baseX));
+    const y = Math.max(height / 2 + 3, Math.min(boardRect.height - height / 2 - 3, baseY));
+    return { x, y, box: getTagBox(x, y, width, height) };
+  }
+
+  // Draws the label badge and its color key without changing the label's source text.
+  function drawArrowLabel(group, label, style, geometry, squareSize, boardRect, placedBoxes) {
+    const isOpeningTag = openingBookActive;
+    const metrics = getArrowLabelMetrics(label, isOpeningTag, squareSize);
+    const { fontSize, displayLabel, dotWidth, textWidth, width, height } = metrics;
+    const baseX = geometry.bxEnd - geometry.ux * (squareSize * 0.12);
+    const baseY = geometry.byEnd - geometry.uy * (squareSize * 0.12);
+    const position = findArrowLabelPosition(
+      baseX, baseY, metrics, geometry, boardRect, squareSize, placedBoxes
+    );
+    placedBoxes.push(position.box);
+
+    appendSvgElement(group, "rect", {
+      x: position.x - width / 2,
+      y: position.y - height / 2,
+      width,
+      height,
+      rx: height * 0.34,
+      fill: "rgba(15,20,30,0.92)",
+      stroke: style.col,
+      "stroke-opacity": 0.65,
+      "stroke-width": 1
+    });
+    // The dot ties the badge to its arrow color while the text remains unchanged.
+    appendSvgElement(group, "circle", {
+      cx: position.x - width / 2 + dotWidth * 0.75,
+      cy: position.y,
+      r: fontSize * 0.26,
+      fill: style.col
+    });
+    const text = appendSvgElement(group, "text", {
+      x: position.x + dotWidth / 2,
+      y: position.y,
+      fill: "#F8FAFC",
+      "font-size": fontSize + "px",
+      "font-family": "Inter,system-ui,-apple-system,'Segoe UI',sans-serif",
+      "font-weight": 600,
+      "text-anchor": "middle",
+      "dominant-baseline": "central",
+      textLength: Math.max(12, Math.min(textWidth, width - dotWidth - 10)),
+      lengthAdjust: "spacingAndGlyphs"
+    });
+    text.style.fontVariantNumeric = "tabular-nums";
+    text.textContent = displayLabel;
+  }
+
+  // Draws one complete move group and keeps each badge with its arrow.
+  function drawArrowItem(overlay, arrow, squareSize, boardRect, placedBoxes) {
+    const { a, b, st: style, lbl, laneOffset } = arrow;
+    const geometry = getArrowGeometry(a, b, laneOffset, squareSize, style);
+    const group = document.createElementNS(SVG_NS, "g");
+    group.setAttribute("opacity", style.op);
+
+    drawArrowBody(group, geometry, style, squareSize);
+    if ((cfg.showScoreTag || openingBookActive) && lbl) {
+      drawArrowLabel(group, lbl, style, geometry, squareSize, boardRect, placedBoxes);
+    }
+    overlay.appendChild(group);
+  }
+
+  // Removes the cached overlay and signature so the next draw can rebuild it.
+  function removeArrowOverlay() {
+    if (!svgEl) return;
+    svgEl.remove();
+    svgEl = null;
+    lastSig = "";
+  }
+
+  // Orchestrates data collection, layout, and SVG rendering for the current board.
+  function draw() {
+    if (isChessAnalysisPage()) {
+      removeArrowOverlay();
+      return;
+    }
+
+    const board = getBoard();
+    const { showBest, items } = getArrowItems(board);
+    if (!items.length) {
+      removeArrowOverlay();
+      return;
+    }
+
+    const whiteAtBottom = isWhite(board);
+    const boardRect = board.getBoundingClientRect();
+    const squareSize = boardRect.width / 8;
+    const fadeFactor = cfg.arrowFadeHover && boardHovered ? 0.40 : 1.0;
+    const showTargetMarks = !!cfg.targetHighlight;
+    // Include every display input so state changes trigger a redraw, but static frames are cheap.
+    const signature = `${boardRect.left}|${boardRect.top}|${boardRect.width}|${whiteAtBottom}|${cfg.showScoreTag}|${openingBookActive}|${openingBookLabels.join("|")}|${showTargetMarks}|${fadeFactor}|` +
+      items.map(item => `${item.m.from}${item.m.to}${item.lbl}${item.st.col}`).join(",");
+
+    // Avoid rebuilding SVG nodes when the board and all visible arrow data are unchanged.
+    if (signature === lastSig && svgEl) return;
+    lastSig = signature;
+
     if (!svgEl) {
       svgEl = document.createElementNS(SVG_NS, "svg");
       svgEl.style.cssText = "position:fixed;pointer-events:none;overflow:visible;transition:opacity 0.18s ease;";
       ovShadow.appendChild(svgEl);
     }
+
     svgEl.style.opacity = String(fadeFactor);
-    svgEl.setAttribute("width", r.width);
-    svgEl.setAttribute("height", r.height);
-    svgEl.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`);
-    svgEl.style.left = r.left + "px";
-    svgEl.style.top = r.top + "px";
+    svgEl.setAttribute("width", boardRect.width);
+    svgEl.setAttribute("height", boardRect.height);
+    svgEl.setAttribute("viewBox", `0 0 ${boardRect.width} ${boardRect.height}`);
+    svgEl.style.left = boardRect.left + "px";
+    svgEl.style.top = boardRect.top + "px";
+    // Rebuild children only after the signature indicates a visible change.
     svgEl.innerHTML = "";
 
-    const center = (q) => {
-      const f = q.charCodeAt(0) - 97, k = +q[1] - 1;
-      return { x: (white ? f : 7 - f) * s + s / 2, y: (white ? 7 - k : k) * s + s / 2 };
-    };
-
-    if (showB && allowRings && bestMoves[0]) {
-      const markSquare = (square, fillOpacity) => {
-        const c = center(square), size = s * 0.90;
-        appendSvgElement(svgEl, "rect", {
-          x: c.x - size / 2,
-          y: c.y - size / 2,
-          width: size,
-          height: size,
-          rx: s * 0.16,
-          fill: MOVE_STYLES[0].col,
-          "fill-opacity": fillOpacity,
-          stroke: MOVE_STYLES[0].col,
-          "stroke-width": Math.max(2, s * 0.035)
-        });
-      };
-      markSquare(bestMoves[0].from, 0.08);
-      markSquare(bestMoves[0].to, 0.24);
+    const getCenter = square => getSquareCenter(square, whiteAtBottom, squareSize);
+    if (showBest && showTargetMarks && bestMoves[0]) {
+      drawBestMoveMarks(svgEl, bestMoves[0], getCenter, squareSize);
     }
 
-    const computed = items.map(it => ({ ...it, a: center(it.m.from), b: center(it.m.to), laneOffset: 0 }));
-    for (let i = 0; i < computed.length; i++) {
-      let groupIndex = 0;
-      for (let j = 0; j < computed.length; j++) {
-        if (i === j) continue;
-        if (areCollinearRays(computed[i].a, computed[i].b, computed[j].a, computed[j].b)) {
-          if (computed[i].idx === 9) groupIndex = 1.4;
-          else if (computed[i].idx > 0) groupIndex = (computed[i].idx % 2 === 1 ? -1 : 1) * Math.ceil(computed[i].idx / 2) * 0.85;
-        }
-      }
-      computed[i].laneOffset = groupIndex * s * 0.16;
-    }
-
-    const tagBoxes = [];
-    computed.forEach(({ m, a, b, st, lbl, laneOffset }) => {
-      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-      const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
-      const px = -uy, py = ux;
-      const ax = a.x + px * laneOffset, ay = a.y + py * laneOffset;
-      const bxEnd = b.x + px * laneOffset, byEnd = b.y + py * laneOffset;
-      const head = s * st.head;
-      const bx = bxEnd - ux * head * 0.78, by = byEnd - uy * head * 0.78;
-      const sw = s * st.w;
-      const g = document.createElementNS(SVG_NS, "g");
-      g.setAttribute("opacity", st.op);
-      const sx = ax + ux * s * 0.22, sy = ay + uy * s * 0.22;
-      const point = (back, side) => `${bxEnd - ux * back + px * side},${byEnd - uy * back + py * side}`;
-      const edge = "rgba(8,12,20,0.55)";
-      const edgeW = Math.max(1.5, s * 0.028);
-
-      if (st.dashed) {
-        const line = {
-          x1: sx,
-          y1: sy,
-          x2: bx,
-          y2: by,
-          "stroke-linecap": "round",
-          "stroke-dasharray": `${s * 0.11} ${s * 0.13}`
-        };
-        appendSvgElement(g, "line", { ...line, stroke: edge, "stroke-width": sw + edgeW });
-        appendSvgElement(g, "line", { ...line, stroke: st.col, "stroke-width": sw });
-        appendSvgElement(g, "path", {
-          d: `M${point(0, 0)} L${point(head, head * 0.52)} L${point(head * 0.72, 0)} L${point(head, -head * 0.52)} Z`,
-          fill: st.col,
-          stroke: edge,
-          "stroke-width": edgeW,
-          "stroke-linejoin": "round",
-          "paint-order": "stroke"
-        });
-      } else {
-        const tail = sw * 0.22, neck = sw * 0.5, wing = head * 0.54;
-        appendSvgElement(g, "path", {
-          d: `M${sx + px * tail},${sy + py * tail}` +
-            ` L${point(head * 0.80, neck)} L${point(head, wing)} L${point(0, 0)}` +
-            ` L${point(head, -wing)} L${point(head * 0.80, -neck)}` +
-            ` L${sx - px * tail},${sy - py * tail}` +
-            ` Q${sx - ux * tail * 2},${sy - uy * tail * 2} ${sx + px * tail},${sy + py * tail} Z`,
-          fill: st.col,
-          stroke: edge,
-          "stroke-width": edgeW,
-          "stroke-linejoin": "round",
-          "paint-order": "stroke"
-        });
-      }
-      if ((cfg.showScoreTag || openingBookActive) && lbl) {
-        const isOpeningTag = openingBookActive;
-        const fontSize = isOpeningTag ? Math.max(8, Math.min(11, s * 0.105)) : s * 0.13;
-        const maxWidth = isOpeningTag ? s * 2.15 : s * 1.75;
-        const displayLabel = String(lbl).length > (isOpeningTag ? 23 : 16)
-          ? String(lbl).slice(0, isOpeningTag ? 21 : 14) + "…"
-          : String(lbl);
-        const dotW = fontSize * 1.1;
-        const textW = displayLabel.length * fontSize * 0.57;
-        const bw = Math.min(maxWidth, Math.max(s * 0.52, textW + dotW + 12));
-        const bh = isOpeningTag ? Math.max(17, fontSize * 1.75) : s * 0.23;
-        const baseX = bxEnd - ux * (s * 0.12);
-        const baseY = byEnd - uy * (s * 0.12);
-        const candidates = [
-          [px * s * 0.42, py * s * 0.42], [-px * s * 0.42, -py * s * 0.42],
-          [-ux * s * 0.58, -uy * s * 0.58], [ux * s * 0.48, uy * s * 0.48],
-          [px * s * 0.78 - ux * s * 0.30, py * s * 0.78 - uy * s * 0.30],
-          [-px * s * 0.78 - ux * s * 0.30, -py * s * 0.78 - uy * s * 0.30],
-          [0, -s * 0.72], [0, s * 0.72]
-        ];
-        let chosen = null;
-        for (const [ox, oy] of candidates) {
-          const txTry = Math.max(bw / 2 + 3, Math.min(r.width - bw / 2 - 3, baseX + ox));
-          const tyTry = Math.max(bh / 2 + 3, Math.min(r.height - bh / 2 - 3, baseY + oy));
-          const box = { x: txTry - bw / 2 - 3, y: tyTry - bh / 2 - 3, w: bw + 6, h: bh + 6 };
-          const overlaps = tagBoxes.some((other) =>
-            box.x < other.x + other.w && box.x + box.w > other.x &&
-            box.y < other.y + other.h && box.y + box.h > other.y
-          );
-          if (!overlaps) { chosen = { tx: txTry, ty: tyTry, box }; break; }
-        }
-        if (!chosen) {
-          // Last-resort board grid placement guarantees distinct badge rectangles
-          // even when several opening arrows converge on the same square.
-          const stepX = bw + 10;
-          const stepY = bh + 10;
-          for (let gy = bh / 2 + 5; gy <= r.height - bh / 2 - 5 && !chosen; gy += stepY) {
-            for (let gx = bw / 2 + 5; gx <= r.width - bw / 2 - 5 && !chosen; gx += stepX) {
-              const box = { x: gx - bw / 2 - 3, y: gy - bh / 2 - 3, w: bw + 6, h: bh + 6 };
-              const overlaps = tagBoxes.some((other) =>
-                box.x < other.x + other.w && box.x + box.w > other.x &&
-                box.y < other.y + other.h && box.y + box.h > other.y
-              );
-              if (!overlaps) chosen = { tx: gx, ty: gy, box };
-            }
-          }
-        }
-        if (!chosen) {
-          const txTry = Math.max(bw / 2 + 3, Math.min(r.width - bw / 2 - 3, baseX));
-          const tyTry = Math.max(bh / 2 + 3, Math.min(r.height - bh / 2 - 3, baseY));
-          chosen = { tx: txTry, ty: tyTry, box: { x: txTry - bw / 2 - 3, y: tyTry - bh / 2 - 3, w: bw + 6, h: bh + 6 } };
-        }
-        tagBoxes.push(chosen.box);
-        const tx = chosen.tx, ty = chosen.ty;
-        appendSvgElement(g, "rect", {
-          x: tx - bw / 2,
-          y: ty - bh / 2,
-          width: bw,
-          height: bh,
-          rx: bh * 0.34,
-          fill: "rgba(15,20,30,0.92)",
-          stroke: st.col,
-          "stroke-opacity": 0.65,
-          "stroke-width": 1
-        });
-        appendSvgElement(g, "circle", {
-          cx: tx - bw / 2 + dotW * 0.75,
-          cy: ty,
-          r: fontSize * 0.26,
-          fill: st.col
-        });
-        const text = appendSvgElement(g, "text", {
-          x: tx + dotW / 2,
-          y: ty,
-          fill: "#F8FAFC",
-          "font-size": fontSize + "px",
-          "font-family": "Inter,system-ui,-apple-system,'Segoe UI',sans-serif",
-          "font-weight": 600,
-          "text-anchor": "middle",
-          "dominant-baseline": "central",
-          textLength: Math.max(12, Math.min(textW, bw - dotW - 10)),
-          lengthAdjust: "spacingAndGlyphs"
-        });
-        text.style.fontVariantNumeric = "tabular-nums";
-        text.textContent = displayLabel;
-      }
-      svgEl.appendChild(g);
-    });
-
+    const arrows = assignArrowLanes(items, getCenter, squareSize);
+    const placedBoxes = [];
+    arrows.forEach(arrow => drawArrowItem(svgEl, arrow, squareSize, boardRect, placedBoxes));
   }
 
   let tickTimer = null;
@@ -4610,6 +4743,11 @@
   }
 
   function tick(force = false) {
+    if (isChessAnalysisPage()) {
+      clearArrows();
+      lastBoardRef = null;
+      return;
+    }
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
       syncUI();
