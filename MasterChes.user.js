@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      2.7
+// @version      3.2
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -34,7 +34,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "2.7";
+    : "3.2";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
@@ -773,7 +773,7 @@
   let engineLoadToken = 0, engineLoadTimer = 0;
   let appliedEngineResources = { hashMb: null, threads: null };
   let bestMoves = [], threat = null, lastKey = "", pendingThreatAfterBest = false;
-  let moveAnalysis = null, pendingMoveReview = null, lastMoveReview = null;
+  let moveAnalysis = null, pendingMoveReview = null, lastMoveReview = null, reviewArrow = null;
   let revealTimer = null;
   let aborted = false;
   let boardHovered = false;
@@ -2643,6 +2643,8 @@
     if (!review) return "";
     const move = `${review.move.from}→${review.move.to}`;
     if (review.status === "pending") return T().moveReviewPending(move);
+    if (review.status === "check") return cfg.lang !== "en" ? `Nước ${move}: CHIẾU VUA.` : `${move}: CHECK.`;
+    if (review.status === "checkmate") return cfg.lang !== "en" ? `Nước ${move}: CHIẾU HẾT!` : `${move}: CHECKMATE!`;
     if (review.status !== "rated") return T().moveReviewUnavailable(move);
     return T().moveReviewResult(move, T().moveGrades[review.grade], review.lossPct, review.accuracy);
   }
@@ -2658,9 +2660,11 @@
       grade = "excellent";
     } else if (loss <= 5) {
       grade = "good";
-    } else if (loss <= 10) {
+    } else if (expectedWinPct >= 65 && actualWinPct <= 45) {
+      grade = "blunder";
+    } else if (loss <= 8) {
       grade = "inaccuracy";
-    } else if (loss <= 20) {
+    } else if (loss <= 16) {
       grade = "mistake";
     } else {
       grade = "blunder";
@@ -2673,23 +2677,37 @@
     const review = pendingMoveReview;
     if (!review || review.afterPlace !== place || review.playerWhite !== playerWhite ||
         sideWhite === playerWhite) return;
+    if (scoredMoves.length === 0 && review.isCheck) {
+      lastMoveReview = { status: "checkmate", move: review.move, playerWhite: review.playerWhite };
+      reviewArrow = { from: review.move.from, to: review.move.to, grade: "checkmate" };
+      pendingMoveReview = null;
+      return;
+    }
     if (scoredMoves.length > 0) {
       const actualWinPct = 100 - scoredMoves[0].winPct;
       const isBestMove = review.move.from === review.bestMove.from &&
         review.move.to === review.bestMove.to &&
         (review.move.promo || "") === (review.bestMove.promo || "");
+      const rating = classifyMoveReview(review.bestWinPct, actualWinPct, isBestMove, review.secondBestWinPct);
       lastMoveReview = {
         status: "rated",
         move: review.move,
         playerWhite: review.playerWhite,
-        ...classifyMoveReview(review.bestWinPct, actualWinPct, isBestMove, review.secondBestWinPct)
+        ...rating
       };
+      // Mark the actual played move when it caused a meaningful evaluation drop.
+      reviewArrow = ["inaccuracy", "mistake", "blunder"].includes(rating.grade)
+        ? { from: review.move.from, to: review.move.to, grade: rating.grade }
+        : (review.isCheck ? { from: review.move.from, to: review.move.to, grade: "check" } : null);
     } else {
       lastMoveReview = {
         status: "unavailable",
         move: review.move,
         playerWhite: review.playerWhite
       };
+      reviewArrow = review.isCheck
+        ? { from: review.move.from, to: review.move.to, grade: "check" }
+        : null;
     }
     pendingMoveReview = null;
   }
@@ -3608,6 +3626,8 @@
           depth: depthNum
         };
         const readyCount = job.iterationPvs.filter(Boolean).length;
+        // Keep partial MultiPV results: some engines do not emit every requested PV.
+        job.pvs = job.iterationPvs.filter(Boolean);
         if (readyCount < job.requiredPvs) return;
         job.pvs = job.iterationPvs.slice();
         const canPublish = job.searchMode !== "depth" || depthNum >= job.suggestionDepth;
@@ -3684,6 +3704,11 @@
     setEngineOption("Hash", Math.min(cfg.hashMb, DEVICE_LIMITS.hashMb));
     setEngineOption("Threads", Math.min(cfg.threads, DEVICE_LIMITS.threads));
     const predPv = Math.max(2, Math.min(4, cfg.multiPV));
+    const defensiveCheck = kind === "best" && isKingAttacked(c.g, c.white);
+    // In check, request as many candidate evasions as the UI is configured to
+    // show. Do not reduce MultiPV to 1: that hides every alternative defense.
+    const defensivePv = Math.max(1, Math.min(10, Math.max(Number(cfg.multiPV) || 1, Number(cfg.maxMoves) || 1)));
+    const requestedPvs = defensiveCheck ? defensivePv : (kind === "opp_predict" ? predPv : cfg.multiPV);
     const depthSearch = kind !== "threat" && cfg.searchMode === "depth";
     const profilePolicy = {
       bullet: { minDepth: 4, stableDepths: 2, minThinkRatio: 0.15 },
@@ -3692,7 +3717,10 @@
       default: { minDepth: 5, stableDepths: 2, minThinkRatio: 0.25 }
     };
     const policy = profilePolicy[cfg.speedProfile] || profilePolicy.default;
-    const requiredPvs = kind === "threat" ? 1 : (kind === "opp_predict" ? predPv : cfg.multiPV);
+    // Stockfish may return fewer PVs than requested when there are fewer legal
+    // evasions. Publish as soon as the first legal PV arrives, then refresh the
+    // list as additional MultiPV lines arrive instead of waiting forever.
+    const requiredPvs = (kind === "threat" || defensiveCheck) ? 1 : requestedPvs;
     job = {
       kind, ctx: c, isForce, cancel: false, stopping: false, score: null, mate: null, pvs: [],
       iterationPvs: [], iterationDepth: 0, requiredPvs,
@@ -3723,7 +3751,7 @@
         sf.postMessage(`go movetime ${predTime}`);
       }
     } else {
-      setEngineOption("MultiPV", cfg.multiPV);
+      setEngineOption("MultiPV", requestedPvs);
       sf.postMessage(`position fen ${c.place} ${c.white ? "w" : "b"} ${c.cs} ${c.ep} ${c.half} 1`);
       if (cfg.searchMode === "depth") sf.postMessage(`go depth ${eloP.effectiveDepth}`);
       else sf.postMessage(`go movetime ${eloP.effectiveThink}`);
@@ -3753,6 +3781,9 @@
     job = null;
     fab.classList.remove("think");
     if (!j || j.cancel) return;
+    if (j.searchMode !== "depth" && Array.isArray(j.iterationPvs) && j.iterationPvs.some(Boolean)) {
+      j.pvs = j.iterationPvs.filter(Boolean);
+    }
     if (j.searchMode === "depth") {
       const targetPvs = j.iterationPvs.filter(item => item && item.depth >= j.targetDepth);
       const suggestionPvs = j.iterationPvs.filter(item =>
@@ -3791,7 +3822,6 @@
         const pc = at(item.from);
         if (pc && oppMask.test(pc)) oppCandidates.push(item);
       }
-      const hasEvaluatedReply = oppCandidates.length > 0;
       if (m) {
         const pcMain = at(m[1]);
         const hasMain = oppCandidates.some(x => x.from === m[1] && x.to === m[2] && (x.promo || "") === (m[3] || ""));
@@ -3804,7 +3834,12 @@
           });
         }
       }
-      const oppPreds = sanitizeMoves(oppCandidates, oppSideWhite);
+      const hasEvaluatedReply = oppCandidates.some(item => Number.isFinite(item.depth) && item.depth > 0);
+      const oppPreds = sanitizeMoves(oppCandidates, oppSideWhite, true);
+      if (!m && oppPreds.length === 0 && isKingAttacked(now.g, oppSideWhite) && pendingMoveReview && pendingMoveReview.afterPlace === j.ctx.place) {
+        pendingMoveReview.isCheck = true;
+        finishMoveReview(j.ctx.place, j.ctx.playerWhite, j.ctx.white, []);
+      }
       if (oppPreds[0]) {
         updateBalanceBar(100 - oppPreds[0].winPct, j.ctx.playerWhite);
         if (cfg.showThreat) threat = { from: oppPreds[0].from, to: oppPreds[0].to, scoreText: oppPreds[0].scoreText };
@@ -3829,6 +3864,20 @@
       return;
     }
     if (!m) {
+      if (isKingAttacked(now.g, j.ctx.white)) {
+        bestMoves = [];
+        threat = null;
+        draw();
+        const mateText = cfg.lang === "en" ? "CHECKMATE — no legal evasions." : "CHIẾU HẾT — không còn nước đỡ hợp lệ.";
+        setStatus(mateText);
+        coachFloat.style.display = cfg.coachMode ? "flex" : "none";
+        if (cfg.coachMode) {
+          coachTitle.textContent = cfg.lang === "en" ? "CHECKMATE" : "CHIẾU HẾT";
+          coachBody.textContent = mateText;
+          coachList.replaceChildren();
+        }
+        return;
+      }
       if (j.ctx.ep !== "-" || j.ctx.cs !== "-") {
         cur = { ...j.ctx, ep: "-", cs: "-" };
         lastKey = "";
@@ -3862,7 +3911,7 @@
       j.ctx.white,
       true
     );
-    if (j.ctx.isMyTurn) {
+    if (j.ctx.white === j.ctx.playerWhite) {
       if (evaluatedMoves.length > 0) {
         moveAnalysis = {
           place: j.ctx.place,
@@ -4033,6 +4082,7 @@
       moveAnalysis = null;
       pendingMoveReview = null;
       lastMoveReview = null;
+      reviewArrow = null;
       boardState.prevGrid = b.g.map(row => row.slice());
       boardState.prev = b.place; boardState.count = b.count; boardState.pawns = b.pawns;
       return;
@@ -4057,17 +4107,23 @@
           openingBookHistoryValid = false;
         }
         if (stepMove.isWhite === playerWhite) {
+          reviewArrow = null;
           if (previousAnalysis && previousAnalysis.place === previousPlace &&
               previousAnalysis.playerWhite === playerWhite && previousAnalysis.sideWhite === stepMove.isWhite) {
+            const givesCheck = isKingAttacked(b.g, !playerWhite);
             pendingMoveReview = {
               afterPlace: b.place,
               move: { from: stepMove.from, to: stepMove.to, promo: stepMove.promo },
               playerWhite,
+              isCheck: givesCheck,
               bestMove: previousAnalysis.bestMove,
               bestWinPct: previousAnalysis.bestWinPct,
               secondBestWinPct: previousAnalysis.secondBestWinPct
             };
-            lastMoveReview = { status: "pending", move: pendingMoveReview.move, playerWhite };
+            lastMoveReview = givesCheck
+              ? { status: "check", move: pendingMoveReview.move, playerWhite }
+              : { status: "pending", move: pendingMoveReview.move, playerWhite };
+            if (givesCheck) reviewArrow = { from: stepMove.from, to: stepMove.to, grade: "check" };
           } else {
             pendingMoveReview = null;
             lastMoveReview = {
@@ -4261,19 +4317,29 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   let svgEl = null, lastSig = "";
   const MOVE_STYLES = [
-    { col: "#3F8F5A", op: 0.94, w: 0.16, head: 0.40 },
-    { col: "#4F7CAC", op: 0.84, w: 0.125, head: 0.34 },
-    { col: "#D98E2B", op: 0.78, w: 0.105, head: 0.30 },
-    { col: "#2A9D8F", op: 0.72, w: 0.09, head: 0.27 },
-    { col: "#9B6B9E", op: 0.68, w: 0.08, head: 0.25 },
-    { col: "#E07A5F", op: 0.64, w: 0.075, head: 0.24 },
-    { col: "#5C9EAD", op: 0.60, w: 0.07, head: 0.23 },
-    { col: "#C9A227", op: 0.58, w: 0.068, head: 0.22 },
-    { col: "#7B8CDE", op: 0.55, w: 0.065, head: 0.21 },
-    { col: "#84A59D", op: 0.52, w: 0.062, head: 0.20 }
+    { col: "#22C55E", op: 0.94, w: 0.17, head: 0.40 },
+    { col: "#3B82F6", op: 0.85, w: 0.135, head: 0.34 },
+    { col: "#F59E0B", op: 0.80, w: 0.115, head: 0.30 },
+    { col: "#14B8A6", op: 0.74, w: 0.10, head: 0.27 },
+    { col: "#A855F7", op: 0.70, w: 0.09, head: 0.25 },
+    { col: "#F97316", op: 0.66, w: 0.085, head: 0.24 },
+    { col: "#06B6D4", op: 0.62, w: 0.08, head: 0.23 },
+    { col: "#EAB308", op: 0.60, w: 0.078, head: 0.22 },
+    { col: "#6366F1", op: 0.58, w: 0.075, head: 0.21 },
+    { col: "#94A3B8", op: 0.55, w: 0.072, head: 0.20 }
   ];
-  const THREAT_STYLE = { col: "#A63A3A", op: 0.85, w: 0.11, head: 0.32, dashed: true };
-  const COMBO_STYLE = { col: "#78E6E6", op: 0.92, w: 0.11, head: 0.32, dashed: true };
+  const THREAT_STYLE = { col: "#F43F5E", op: 0.88, w: 0.085, head: 0.30, dashed: true };
+  const REVIEW_STYLE = { col: "#EF4444", op: 0.98, w: 0.155, head: 0.38 };
+  const COMBO_STYLE = { col: "#67E8F9", op: 0.92, w: 0.085, head: 0.30, dashed: true };
+
+  function appendSvgElement(parent, tag, attributes) {
+    const element = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attributes)) {
+      element.setAttribute(name, String(value));
+    }
+    parent.appendChild(element);
+    return element;
+  }
 
   function areCollinearRays(a1, b1, a2, b2) {
     const dx1 = b1.x - a1.x, dy1 = b1.y - a1.y;
@@ -4322,6 +4388,12 @@
         : (threat.scoreText ? `${T().threatTag} (${threat.scoreText})` : T().threatTag);
       items.push({ m: threat, st: THREAT_STYLE, lbl: tLbl, idx: 9 });
     }
+    if (board && cfg.enabled && reviewArrow) {
+      const gradeLabel = reviewArrow.grade === "checkmate" ? (cfg.lang !== "en" ? "CHIẾU HẾT" : "MATE")
+        : reviewArrow.grade === "check" ? (cfg.lang !== "en" ? "CHIẾU" : "CHECK")
+          : reviewArrow.grade === "blunder" ? "BLUNDER" : (reviewArrow.grade === "mistake" ? "MISTAKE" : "INACCURACY");
+      items.push({ m: reviewArrow, st: REVIEW_STYLE, lbl: cfg.showScoreTag ? `! ${gradeLabel}` : "", idx: 10 });
+    }
     if (!items.length) {
       if (svgEl) { svgEl.remove(); svgEl = null; lastSig = ""; }
       return;
@@ -4329,7 +4401,7 @@
     const white = isWhite(board), r = board.getBoundingClientRect(), s = r.width / 8;
     const fadeFactor = (cfg.arrowFadeHover && boardHovered) ? 0.40 : 1.0;
     const allowRings = !!cfg.targetHighlight;
-    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${openingBookLabels.join("|")}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}`).join(",");
+    const sig = `${r.left}|${r.top}|${r.width}|${white}|${cfg.showScoreTag}|${openingBookActive}|${openingBookLabels.join("|")}|${allowRings}|${fadeFactor}|` + items.map(x => `${x.m.from}${x.m.to}${x.lbl}${x.st.col}`).join(",");
     if (sig === lastSig && svgEl) return;
     lastSig = sig;
     if (!svgEl) {
@@ -4351,22 +4423,22 @@
     };
 
     if (showB && allowRings && bestMoves[0]) {
-      const cFrom = center(bestMoves[0].from);
-      const cTo = center(bestMoves[0].to);
-      const ringFrom = document.createElementNS(SVG_NS, "circle");
-      ringFrom.setAttribute("cx", cFrom.x); ringFrom.setAttribute("cy", cFrom.y);
-      ringFrom.setAttribute("r", s * 0.41);
-      ringFrom.setAttribute("fill", "rgba(212,169,79,0.08)");
-      ringFrom.setAttribute("stroke", "#D4A94F");
-      ringFrom.setAttribute("stroke-width", Math.max(2.2, s * 0.045));
-      svgEl.appendChild(ringFrom);
-      const ringTo = document.createElementNS(SVG_NS, "circle");
-      ringTo.setAttribute("cx", cTo.x); ringTo.setAttribute("cy", cTo.y);
-      ringTo.setAttribute("r", s * 0.42);
-      ringTo.setAttribute("fill", "rgba(232,201,121,0.22)");
-      ringTo.setAttribute("stroke", "#E8C979");
-      ringTo.setAttribute("stroke-width", Math.max(2.5, s * 0.052));
-      svgEl.appendChild(ringTo);
+      const markSquare = (square, fillOpacity) => {
+        const c = center(square), size = s * 0.90;
+        appendSvgElement(svgEl, "rect", {
+          x: c.x - size / 2,
+          y: c.y - size / 2,
+          width: size,
+          height: size,
+          rx: s * 0.16,
+          fill: MOVE_STYLES[0].col,
+          "fill-opacity": fillOpacity,
+          stroke: MOVE_STYLES[0].col,
+          "stroke-width": Math.max(2, s * 0.035)
+        });
+      };
+      markSquare(bestMoves[0].from, 0.08);
+      markSquare(bestMoves[0].to, 0.24);
     }
 
     const computed = items.map(it => ({ ...it, a: center(it.m.from), b: center(it.m.to), laneOffset: 0 }));
@@ -4394,26 +4466,56 @@
       const sw = s * st.w;
       const g = document.createElementNS(SVG_NS, "g");
       g.setAttribute("opacity", st.op);
-      const line = document.createElementNS(SVG_NS, "line");
-      line.setAttribute("x1", ax + ux * s * 0.22); line.setAttribute("y1", ay + uy * s * 0.22);
-      line.setAttribute("x2", bx); line.setAttribute("y2", by);
-      line.setAttribute("stroke", st.col); line.setAttribute("stroke-width", sw);
-      line.setAttribute("stroke-linecap", "round");
-      if (st.dashed) line.setAttribute("stroke-dasharray", `${s * 0.12} ${s * 0.10}`);
-      const tri = document.createElementNS(SVG_NS, "polygon");
-      tri.setAttribute("points", `${bxEnd},${byEnd} ${bx + px * head * 0.55},${by + py * head * 0.55} ${bx - px * head * 0.55},${by - py * head * 0.55}`);
-      tri.setAttribute("fill", st.col);
-      g.appendChild(line);
-      g.appendChild(tri);
+      const sx = ax + ux * s * 0.22, sy = ay + uy * s * 0.22;
+      const point = (back, side) => `${bxEnd - ux * back + px * side},${byEnd - uy * back + py * side}`;
+      const edge = "rgba(8,12,20,0.55)";
+      const edgeW = Math.max(1.5, s * 0.028);
+
+      if (st.dashed) {
+        const line = {
+          x1: sx,
+          y1: sy,
+          x2: bx,
+          y2: by,
+          "stroke-linecap": "round",
+          "stroke-dasharray": `${s * 0.11} ${s * 0.13}`
+        };
+        appendSvgElement(g, "line", { ...line, stroke: edge, "stroke-width": sw + edgeW });
+        appendSvgElement(g, "line", { ...line, stroke: st.col, "stroke-width": sw });
+        appendSvgElement(g, "path", {
+          d: `M${point(0, 0)} L${point(head, head * 0.52)} L${point(head * 0.72, 0)} L${point(head, -head * 0.52)} Z`,
+          fill: st.col,
+          stroke: edge,
+          "stroke-width": edgeW,
+          "stroke-linejoin": "round",
+          "paint-order": "stroke"
+        });
+      } else {
+        const tail = sw * 0.22, neck = sw * 0.5, wing = head * 0.54;
+        appendSvgElement(g, "path", {
+          d: `M${sx + px * tail},${sy + py * tail}` +
+            ` L${point(head * 0.80, neck)} L${point(head, wing)} L${point(0, 0)}` +
+            ` L${point(head, -wing)} L${point(head * 0.80, -neck)}` +
+            ` L${sx - px * tail},${sy - py * tail}` +
+            ` Q${sx - ux * tail * 2},${sy - uy * tail * 2} ${sx + px * tail},${sy + py * tail} Z`,
+          fill: st.col,
+          stroke: edge,
+          "stroke-width": edgeW,
+          "stroke-linejoin": "round",
+          "paint-order": "stroke"
+        });
+      }
       if ((cfg.showScoreTag || openingBookActive) && lbl) {
         const isOpeningTag = openingBookActive;
         const fontSize = isOpeningTag ? Math.max(8, Math.min(11, s * 0.105)) : s * 0.13;
-        const maxWidth = isOpeningTag ? s * 2.05 : s * 1.65;
+        const maxWidth = isOpeningTag ? s * 2.15 : s * 1.75;
         const displayLabel = String(lbl).length > (isOpeningTag ? 23 : 16)
           ? String(lbl).slice(0, isOpeningTag ? 21 : 14) + "…"
           : String(lbl);
-        const bw = Math.min(maxWidth, Math.max(s * 0.48, displayLabel.length * fontSize * (isOpeningTag ? 0.57 : 0.62) + s * 0.18));
-        const bh = isOpeningTag ? Math.max(17, fontSize * 1.75) : s * 0.21;
+        const dotW = fontSize * 1.1;
+        const textW = displayLabel.length * fontSize * 0.57;
+        const bw = Math.min(maxWidth, Math.max(s * 0.52, textW + dotW + 12));
+        const bh = isOpeningTag ? Math.max(17, fontSize * 1.75) : s * 0.23;
         const baseX = bxEnd - ux * (s * 0.12);
         const baseY = byEnd - uy * (s * 0.12);
         const candidates = [
@@ -4457,24 +4559,37 @@
         }
         tagBoxes.push(chosen.box);
         const tx = chosen.tx, ty = chosen.ty;
-        const rect = document.createElementNS(SVG_NS, "rect");
-        rect.setAttribute("x", tx - bw / 2); rect.setAttribute("y", ty - bh / 2);
-        rect.setAttribute("width", bw); rect.setAttribute("height", bh); rect.setAttribute("rx", bh / 2);
-        rect.setAttribute("fill", "#24170F");
-        rect.setAttribute("stroke", st.dashed ? "#A63A3A" : (isOpeningTag ? "#E8C979" : "#B08D4A"));
-        rect.setAttribute("stroke-width", "1.25");
-        const text = document.createElementNS(SVG_NS, "text");
-        text.setAttribute("x", tx); text.setAttribute("y", ty + bh * 0.15);
-        text.setAttribute("fill", isOpeningTag ? "#F4D98B" : "#F3E6C8");
-        text.setAttribute("font-size", fontSize + "px");
-        text.setAttribute("font-family", isOpeningTag ? "system-ui,-apple-system,sans-serif" : "ui-monospace,monospace");
-        text.setAttribute("font-weight", "650");
-        text.setAttribute("text-anchor", "middle");
-        text.setAttribute("textLength", String(Math.max(12, bw - 10)));
-        text.setAttribute("lengthAdjust", "spacingAndGlyphs");
+        appendSvgElement(g, "rect", {
+          x: tx - bw / 2,
+          y: ty - bh / 2,
+          width: bw,
+          height: bh,
+          rx: bh * 0.34,
+          fill: "rgba(15,20,30,0.92)",
+          stroke: st.col,
+          "stroke-opacity": 0.65,
+          "stroke-width": 1
+        });
+        appendSvgElement(g, "circle", {
+          cx: tx - bw / 2 + dotW * 0.75,
+          cy: ty,
+          r: fontSize * 0.26,
+          fill: st.col
+        });
+        const text = appendSvgElement(g, "text", {
+          x: tx + dotW / 2,
+          y: ty,
+          fill: "#F8FAFC",
+          "font-size": fontSize + "px",
+          "font-family": "Inter,system-ui,-apple-system,'Segoe UI',sans-serif",
+          "font-weight": 600,
+          "text-anchor": "middle",
+          "dominant-baseline": "central",
+          textLength: Math.max(12, Math.min(textW, bw - dotW - 10)),
+          lengthAdjust: "spacingAndGlyphs"
+        });
+        text.style.fontVariantNumeric = "tabular-nums";
         text.textContent = displayLabel;
-        g.appendChild(rect);
-        g.appendChild(text);
       }
       svgEl.appendChild(g);
     });
@@ -4541,11 +4656,14 @@
       else return;
     }
     const turn = getTurnState(board, b, playerWhite);
-    lastTurnTag = `${turn.turnWhite ? "Trắng" : "Đen"} đi [${turn.source}]`;
-    const analyzeMySideOnly = turn.isMyTurn || force;
-    const analyzeBothSides = !!cfg.alwaysAnalyze && !turn.isMyTurn && !force;
+    // A checked player must always receive legal evasions, even if Chess.com's
+    // turn indicators/API temporarily report the opponent's turn.
+    const playerInCheck = isKingAttacked(b.g, playerWhite);
+    lastTurnTag = `${turn.turnWhite ? "Trắng" : "Đen"} đi [${turn.source}]${playerInCheck ? " | ĐANG BỊ CHIẾU" : ""}`;
+    const analyzeMySideOnly = turn.isMyTurn || force || playerInCheck;
+    const analyzeBothSides = !!cfg.alwaysAnalyze && !turn.isMyTurn && !force && !playerInCheck;
     const useOpeningBook = cfg.useBook;
-    const sideToMoveWhite = analyzeMySideOnly ? playerWhite : turn.turnWhite;
+    const sideToMoveWhite = playerInCheck ? playerWhite : (analyzeMySideOnly ? playerWhite : turn.turnWhite);
     const bridgeFen = getBridgeFenParts(board);
     const bridgeMatch = bridgeFen && bridgeFen.place === b.place && bridgeFen.turn === sideToMoveWhite;
     const c = boardState.castle;
@@ -4581,7 +4699,7 @@
 
     if (!analyzeMySideOnly && !analyzeBothSides) {
       const oppBookEntry = findOpeningBookEntry(boardState.moveHistory, sideToMoveWhite, openingPositionKeyNow);
-      if (useOpeningBook && oppBookEntry) {
+      if (useOpeningBook && oppBookEntry && !(pendingMoveReview && pendingMoveReview.afterPlace === b.place)) {
         setOpeningBookActive(true, oppBookEntry.plyCount);
         const rawOppList = Array.isArray(oppBookEntry) ? oppBookEntry : (oppBookEntry.moves || []);
         const oppPreds = sanitizeMoves(rawOppList, sideToMoveWhite);
