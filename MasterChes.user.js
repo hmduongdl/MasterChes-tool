@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      3.3
+// @version      3.4
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -19,6 +19,7 @@
 // @connect      cdn.jsdelivr.net
 // @connect      unpkg.com
 // @connect      github.com
+// @connect      api.github.com
 // @connect      raw.githubusercontent.com
 // @connect      release-assets.githubusercontent.com
 // @connect      objects.githubusercontent.com
@@ -39,8 +40,10 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "3.3";
+    : "3.4";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
+  // Use the GitHub API for checks because the raw-content CDN can briefly serve a cached version after a push.
+  const UPDATE_CHECK_URL = "https://api.github.com/repos/hmduongdl/MasterChes-tool/contents/MasterChes.user.js?ref=main";
   const ENGINES = {
     sf19: {
       label: "Stockfish 19 NNUE Lite",
@@ -2484,8 +2487,9 @@
     try {
       GM_xmlhttpRequest({
         method: "GET",
-        url: `${UPDATE_URL}?_=${Date.now()}`,
+        url: `${UPDATE_CHECK_URL}&_=${Date.now()}`,
         headers: {
+          "Accept": "application/vnd.github.raw+json",
           "Cache-Control": "no-cache",
           "Pragma": "no-cache"
         },
