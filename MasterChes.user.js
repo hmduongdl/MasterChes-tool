@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Ches
 // @namespace    master-ches
-// @version      3.2
+// @version      3.3
 // @description  Chess study and tactical analysis with Stockfish NNUE, Maia-3 ONNX, hybrid Stockfish/Maia analysis, MultiPV, Oak Wood Study UI, Coach Card, and configurable engine settings.
 // @author       Master Ches
 // @match        https://www.chess.com/play/computer
@@ -39,7 +39,7 @@
 
   const SCRIPT_VERSION = typeof GM_info === "object" && GM_info && GM_info.script && GM_info.script.version
     ? GM_info.script.version
-    : "3.2";
+    : "3.3";
   const UPDATE_URL = "https://raw.githubusercontent.com/hmduongdl/MasterChes-tool/main/MasterChes.user.js";
   const ENGINES = {
     sf19: {
